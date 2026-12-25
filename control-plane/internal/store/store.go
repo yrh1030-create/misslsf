@@ -113,6 +113,7 @@ type Repository interface {
 	GetDeviceBindingByID(ctx context.Context, ownerID, bindingID string) (DeviceBinding, error)
 	ListDeviceBindings(ctx context.Context, ownerID string) ([]DeviceBinding, error)
 
+	RestoreOwnership(ctx context.Context, migrationID string, event AuditEvent) error
 	SaveMigrationSnapshot(ctx context.Context, snap MigrationSnapshot) error
 	GetLatestMigrationSnapshot(ctx context.Context, ownerID string) (MigrationSnapshot, error)
 

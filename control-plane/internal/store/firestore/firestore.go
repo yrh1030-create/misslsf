@@ -1232,3 +1232,66 @@ func (s *Store) SaveIdempotency(ctx context.Context, rec store.IdempotencyRecord
 	_, err := s.client.Collection("idempotency").Doc(docKey(rec.Key)).Set(ctx, rec)
 	return err
 }
+
+// RestoreOwnership commits only mapping changes and the success event together.
+// Never replace a live credential or its access state with a snapshot.
+func (s *Store) RestoreOwnership(ctx context.Context, migrationID string, event store.AuditEvent) error {
+	owner := event.OwnerID
+	return s.client.RunTransaction(ctx, func(ctx context.Context, tx *cfirestore.Transaction) error {
+		read := func(collection, id string, dst any) error {
+			doc, err := tx.Get(s.ownerSub(owner, collection).Doc(id))
+			if err != nil {
+				return err
+			}
+			return doc.DataTo(dst)
+		}
+		var snap store.MigrationSnapshot
+		if err := read("migrations", "latest", &snap); err != nil {
+			return err
+		}
+		if snap.OwnerID != owner || snap.MigrationID != migrationID {
+			return store.ErrVersionConflict
+		}
+		var live store.MigrationSnapshot
+		for _, old := range snap.Members {
+			var v store.Member
+			if err := read("members", old.MemberID, &v); err != nil {
+				return err
+			}
+			live.Members = append(live.Members, v)
+		}
+		for _, old := range snap.Devices {
+			var v store.MemberDevice
+			if err := read("member_devices", old.DeviceID, &v); err != nil {
+				return err
+			}
+			live.Devices = append(live.Devices, v)
+		}
+		for _, old := range snap.Grants {
+			var v store.PeerGrant
+			if err := read("peer_grants", old.GrantID, &v); err != nil {
+				return err
+			}
+			live.Grants = append(live.Grants, v)
+		}
+		if err := store.RestoreMappings(snap, &live, event.TimestampUtc); err != nil {
+			return err
+		}
+		for _, v := range live.Members {
+			if err := tx.Set(s.ownerSub(owner, "members").Doc(v.MemberID), v); err != nil {
+				return err
+			}
+		}
+		for _, v := range live.Devices {
+			if err := tx.Set(s.ownerSub(owner, "member_devices").Doc(v.DeviceID), v); err != nil {
+				return err
+			}
+		}
+		for _, v := range live.Grants {
+			if err := tx.Set(s.ownerSub(owner, "peer_grants").Doc(v.GrantID), v); err != nil {
+				return err
+			}
+		}
+		return tx.Create(s.ownerSub(owner, "audit_events").Doc(event.EventID), event)
+	})
+}

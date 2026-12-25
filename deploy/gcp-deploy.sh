@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# misslsf Self-Hosted Cloud Control Plane 鈥?Auditable Google Cloud Deploy Script
+# misslsf Self-Hosted Cloud Control Plane - Auditable Google Cloud Deploy Script
 # ------------------------------------------------------------------------------
 # Run in your own Google Cloud Shell. Contains ZERO developer credentials,
 # project IDs, billing IDs, or hardcoded endpoints.
@@ -44,7 +44,7 @@ info() { echo "[misslsf] $*"; }
 
 require_project() {
   if [[ -z "${PROJECT_ID}" || "${PROJECT_ID}" == "(unset)" ]]; then
-    die "鏈娴嬪埌褰撳墠 GCP 椤圭洰锛岃鍏堟墽琛? gcloud config set project <浣犵殑椤圭洰ID> 鎴栦紶鍏?MISSLSF_PROJECT_ID"
+    die "请先执行 gcloud config set project <ID> 或设置 MISSLSF_PROJECT_ID"
   fi
 }
 
@@ -54,31 +54,26 @@ scheduler_sa_email() { echo "${SCHEDULER_SA_NAME}@${PROJECT_ID}.iam.gserviceacco
 print_plan_and_confirm() {
   cat <<EOF
 
-================ misslsf 鑷墭绠℃帶鍒舵湇鍔￠儴缃查瑙?================
-鐩爣椤圭洰 (Project ID): ${PROJECT_ID}
-Cloud Run 鍖哄煙       : ${REGION}
-Firestore 浣嶇疆       : ${FIRESTORE_LOCATION} (鏀寔鍏嶈垂灞傛帹鑽?nam5 / us-west1 / us-central1)
-鏈嶅姟鍚嶇О             : ${SERVICE_NAME}
-瀹氭椂浠诲姟             : ${SCHEDULER_JOB} (1 涓换鍔★紝姣忓垎閽?OIDC 宸℃锛屾湀绾?43,200 娆?
+================ misslsf 部署预览 ================
+目标项目 ${PROJECT_ID}，Cloud Run 区域 ${REGION}，Firestore 位置 ${FIRESTORE_LOCATION}
+创建或更新以下资源
+  1. Artifact Registry 镜像仓库 ${AR_REPO}
+  2. Firestore 默认数据库及复合索引
+  3. 服务账号 $(control_sa_email) 和 $(scheduler_sa_email)
+  4. Secret Manager 密钥 ${JWT_SECRET_NAME}，可选 ${SMTP_SECRET_NAME}
+  5. Cloud Run 服务 ${SERVICE_NAME}
+  6. 每分钟执行的 Cloud Scheduler 任务 ${SCHEDULER_JOB}
 
-銆愭嫙鍒涘缓鐨勪簯璧勬簮銆?  1. Artifact Registry 浠撳簱: ${AR_REPO} (Go distroless 闀滃儚 ~20 MB)
-  2. Firestore Native 鏁版嵁搴撳強蹇呴渶澶嶅悎绱㈠紩 (usage_buckets / node_agents)
-  3. 涓や釜鏈€灏忔潈闄愭湇鍔¤处鍙?
-     - $(control_sa_email)  (浠呮巿浜堥」鐩彧璇荤洃鎺ц鑹?${VIEWER_ROLE_ID} + Firestore 璇诲啓)
-     - $(scheduler_sa_email) (浠呯敤浜?Cloud Scheduler OIDC 瑙﹀彂宸℃)
-  4. Secret Manager 瀵嗛挜: ${JWT_SECRET_NAME} (鍙€?${SMTP_SECRET_NAME} 瀛樻斁 Gmail 搴旂敤涓撶敤瀵嗙爜)
-  5. Cloud Run 鏈嶅姟: ${SERVICE_NAME} (绌洪棽鍙缉瀹硅嚦 0)
-  6. Cloud Scheduler 瀹氭椂浠诲姟: ${SCHEDULER_JOB}
-
-銆愭潈闄愪笌瀹夊叏杈圭晫銆?  - 缁濅笉璇锋眰 Owner銆丒ditor 鎴栭」鐩骇 Compute Admin 鏉冮檺銆?  - 榛樿浠呭叿澶囩洃鎺у彧璇绘潈闄愶紱鐢垫簮鍚仠闇€鎮ㄥ湪閮ㄧ讲鍚庣敤 grant-vm 閫愬彴鎺堟潈銆?  - 缁濅笉淇敼銆侀噸鍚垨鍒犻櫎鎮ㄧ幇鏈夌殑 VPN 鏈嶅姟鍣ㄣ€佺鐩樸€侀槻鐏鎴栭潤鎬?IP銆?
-銆愭綔鍦ㄨ垂鐢ㄨ鏄?(2 鍙拌妭鐐瑰父瑙勫満鏅?銆?  - Cloud Scheduler (1/3 鍏嶈垂浠诲姟)銆丆loud Monitoring (~4.3涓?100涓囧厤璐硅皟鐢?銆?    Cloud Run (~20MB 闀滃儚浣庤€楁椂)銆丗irestore (鍒嗘《鍐欏叆绾?5鍗?2涓囨棩鍏嶈垂鍐? 閫氬父钀藉叆鍏嶈垂灞傘€?  - 鑻ヤ娇鐢ㄩ潪鍏嶈垂灞傚尯鍩熴€佽秴鍑?Artifact Registry 0.5 GB 鎴?Secret Manager 6 涓椿璺冪増鏈€?    鎴栧惎鐢ㄩ珮棰戞棩蹇?璺ㄥ尯娴侀噺锛孏CP 鍙兘浜х敓灏戦噺璐圭敤锛沄M 鍋滄満鍚庣鐩樹笌淇濈暀 IP 浠嶆寜 GCP 鏍囧噯璁¤垂銆?================================================================
+控制服务获得项目监控读取和数据库读写权限。单台虚拟机的启停权限需另行用 grant-vm 授予。
+上述资源、构建、日志和网络流量可能产生费用，请先核对项目和预算。
+===================================================
 EOF
-  read -r -p "纭涓婅堪椤圭洰銆佽祫婧愩€佹潈闄愪笌璐圭敤璇存槑骞剁户缁儴缃诧紵[y/N] " ans
-  [[ "${ans}" == "y" || "${ans}" == "Y" ]] || die "鐢ㄦ埛宸插彇娑堥儴缃层€?
+  read -r -p "确认在以上项目部署？[y/N] " ans
+  [[ "${ans}" == "y" || "${ans}" == "Y" ]] || die "已取消部署"
 }
 
 ensure_apis() {
-  info "鍚敤鎵€闇€ Google Cloud APIs..."
+  info "启用 Google Cloud API"
   gcloud services enable \
     run.googleapis.com \
     cloudbuild.googleapis.com \
@@ -94,7 +89,7 @@ ensure_apis() {
 }
 
 ensure_roles_and_sas() {
-  info "鍒涘缓/鍚屾鏈€灏忚嚜瀹氫箟 IAM 瑙掕壊 (${VIEWER_ROLE_ID}, ${POWER_ROLE_ID})..."
+  info "同步 IAM 角色 ${VIEWER_ROLE_ID} 和 ${POWER_ROLE_ID}"
   if gcloud iam roles describe "${VIEWER_ROLE_ID}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
     gcloud iam roles update "${VIEWER_ROLE_ID}" --project="${PROJECT_ID}" --file="${SCRIPT_DIR}/iam/role-viewer.yaml" --quiet
   else
@@ -113,7 +108,7 @@ ensure_roles_and_sas() {
     fi
   done
 
-  info "涓烘帶鍒舵湇鍔¤处鍙锋巿浜堟渶灏忓彧璇昏鑹蹭笌 Firestore 璁块棶鏉?.."
+  info "授予控制服务只读监控及 Firestore 访问权限"
   gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
     --member="serviceAccount:$(control_sa_email)" \
     --role="projects/${PROJECT_ID}/roles/${VIEWER_ROLE_ID}" --quiet >/dev/null
@@ -132,16 +127,16 @@ ensure_roles_and_sas() {
 
 ensure_firestore() {
   if ! gcloud firestore databases describe --database="(default)" --project="${PROJECT_ID}" >/dev/null 2>&1; then
-    info "鍒濆鍖?Firestore Native 鏁版嵁搴?(${FIRESTORE_LOCATION})..."
+    info "初始化 Firestore 数据库 ${FIRESTORE_LOCATION}"
     gcloud firestore databases create --database="(default)" --location="${FIRESTORE_LOCATION}" --type=firestore-native --project="${PROJECT_ID}"
   else
-    info "Firestore (default) 鏁版嵁搴撳凡瀛樺湪锛岃烦杩囧垱寤猴紙淇濈暀鍏ㄩ儴鏃㈡湁鏁版嵁锛夈€?
+    info "保留现有 Firestore 数据库"
   fi
 }
 
 ensure_firestore_indexes() {
-  [[ -f "${INDEXES_FILE}" ]] || die "鏈壘鍒扮储寮曢厤缃枃浠? ${INDEXES_FILE}"
-  info "妫€鏌ュ苟澧為噺琛ラ綈 Firestore 澶嶅悎绱㈠紩锛堢粷涓嶆竻绌烘垨淇敼浠讳綍宸叉湁鏁版嵁锛?.."
+  [[ -f "${INDEXES_FILE}" ]] || die "找不到索引配置 ${INDEXES_FILE}"
+  info "核对并补齐 Firestore 复合索引"
   python3 - "${INDEXES_FILE}" "${PROJECT_ID}" <<'PYEOF'
 import json, subprocess, sys, time
 
@@ -188,11 +183,11 @@ for idx in desired:
         print(f"[misslsf]   [READY]    {desc}")
         continue
     if state == "CREATING":
-        print(f"[misslsf]   [CREATING] {desc} (宸插湪鍚庡彴鏋勫缓)")
+        print(f"[misslsf]   [CREATING] {desc} 正在后台构建")
         created_any = True
         continue
 
-    print(f"[misslsf]   [CREATE]   姝ｅ湪澧為噺鍒涘缓澶嶅悎绱㈠紩: {desc}")
+    print(f"[misslsf]   [CREATE]   创建复合索引 {desc}")
     cmd = [
         "gcloud", "firestore", "indexes", "composite", "create",
         "--database=(default)",
@@ -210,7 +205,7 @@ for idx in desired:
         if "ALREADY_EXISTS" in combined or "already exists" in combined.lower():
             print(f"[misslsf]   [EXISTS]   {desc}")
         else:
-            print(f"[ERROR] 鍒涘缓绱㈠紩澶辫触 {desc}:\n{combined}", file=sys.stderr)
+            print(f"[ERROR] 创建索引失败 {desc}\n{combined}", file=sys.stderr)
             sys.exit(1)
     else:
         created_any = True
@@ -226,20 +221,20 @@ while True:
         if st != "READY":
             pending.append((sig[0], st))
     if not pending:
-        print("[misslsf] 鍏ㄩ儴 Firestore 澶嶅悎绱㈠紩宸插氨缁?(READY)銆?)
+        print("[misslsf] 全部 Firestore 复合索引已就绪 (READY)")
         break
     if time.time() >= deadline:
-        print(f"[WARN] 浠ヤ笅绱㈠紩浠嶅湪鍚庡彴鏋勫缓涓紙鏃犻渶閲嶈窇锛岀◢鍊欑墖鍒诲嵆鍙氨缁級: {pending}")
-        break
+        print(f"[ERROR] 等待超时，以下索引尚未就绪，请稍后重试 {pending}", file=sys.stderr)
+        sys.exit(1)
     if created_any:
-        print(f"[misslsf] 绛夊緟 Firestore 澶嶅悎绱㈠紩鏋勫缓灏辩华: {pending} ...")
+        print(f"[misslsf] 等待索引就绪 {pending} ...")
     time.sleep(5)
 PYEOF
 }
 
 ensure_secrets() {
   if ! gcloud secrets describe "${JWT_SECRET_NAME}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
-    info "鐢熸垚闅忔満 256-bit JWT 绛惧悕瀵嗛挜骞跺瓨鍏?Secret Manager..."
+    info "生成 JWT 签名密钥并保存至 Secret Manager"
     gcloud secrets create "${JWT_SECRET_NAME}" --replication-policy="automatic" --project="${PROJECT_ID}"
     openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add "${JWT_SECRET_NAME}" --data-file=- --project="${PROJECT_ID}"
   fi
@@ -248,14 +243,14 @@ ensure_secrets() {
     --role="roles/secretmanager.secretAccessor" --project="${PROJECT_ID}" --quiet >/dev/null
 
   echo ""
-  read -r -p "鏄惁鐜板湪閰嶇疆 Gmail 閭鍛婅閫氱煡锛堝彲绋嶅悗鍦?Android App 鍐呴厤缃級锛焄y/N] " cfg_mail
+  read -r -p "现在配置 Gmail 告警？也可稍后在应用中配置 [y/N] " cfg_mail
   SMTP_ENV_ARGS=""
   SMTP_SECRET_ARGS=""
   if [[ "${cfg_mail}" == "y" || "${cfg_mail}" == "Y" ]]; then
-    read -r -p "璇疯緭鍏ュ彂浠?Gmail 鍦板潃 (渚嬪 yourname@gmail.com): " gmail_user
-    read -r -p "璇疯緭鍏ユ敹浠堕偖绠卞湴鍧€ (鍥炶溅榛樿鍚屽彂浠堕偖绠?: " alert_to
+    read -r -p "发件 Gmail 地址 " gmail_user
+    read -r -p "收件邮箱（默认与发件邮箱相同） " alert_to
     alert_to="${alert_to:-${gmail_user}}"
-    read -r -s -p "璇疯緭鍏?Google 16 浣嶅簲鐢ㄤ笓鐢ㄥ瘑鐮?(杈撳叆涓嶅彲瑙?: " gmail_pass
+    read -r -s -p "Google 应用专用密码（输入不显示） " gmail_pass
     echo ""
     if ! gcloud secrets describe "${SMTP_SECRET_NAME}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
       gcloud secrets create "${SMTP_SECRET_NAME}" --replication-policy="automatic" --project="${PROJECT_ID}"
@@ -271,18 +266,18 @@ ensure_secrets() {
 
 build_and_push_image() {
   if ! gcloud artifacts repositories describe "${AR_REPO}" --location="${REGION}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
-    info "鍒涘缓 Artifact Registry 浠撳簱 ${AR_REPO}..."
+    info "创建镜像仓库 ${AR_REPO}"
     gcloud artifacts repositories create "${AR_REPO}" --repository-format=docker --location="${REGION}" --project="${PROJECT_ID}"
   fi
 
   IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/${SERVICE_NAME}:latest"
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    info "浣跨敤鏈湴 Docker 鏋勫缓骞舵帹閫佽交閲?Go 闀滃儚: ${IMAGE}"
+    info "使用本地 Docker 构建并推送 ${IMAGE}"
     gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
     docker build -f "${REPO_ROOT}/control-plane/Dockerfile" -t "${IMAGE}" "${REPO_ROOT}"
     docker push "${IMAGE}"
   else
-    info "浣跨敤 Cloud Build 鏋勫缓杞婚噺 Go 瀹瑰櫒闀滃儚: ${IMAGE}"
+    info "使用 Cloud Build 构建 ${IMAGE}"
     TMP_CB="$(mktemp /tmp/misslsf-cloudbuild-XXXXXX.yaml)"
     cat >"${TMP_CB}" <<EOF
 steps:
@@ -300,7 +295,7 @@ EOF
 
 deploy_cloudrun_initial() {
   build_and_push_image
-  info "棣栨閮ㄧ讲 Cloud Run 鏈嶅姟 ${SERVICE_NAME}..."
+  info "部署 Cloud Run 服务 ${SERVICE_NAME}"
   gcloud run deploy "${SERVICE_NAME}" \
     --image="${IMAGE}" \
     --region="${REGION}" \
@@ -321,12 +316,12 @@ deploy_cloudrun_initial() {
     --project="${PROJECT_ID}" \
     --update-env-vars="MISSLSF_PUBLIC_URL=${SERVICE_URL}" \
     --quiet >/dev/null
-  info "Cloud Run 宸插氨缁? ${SERVICE_URL}"
+  info "服务已就绪 ${SERVICE_URL}"
 }
 
 deploy_cloudrun_incremental_update() {
   build_and_push_image
-  info "澧為噺鏇存柊 Cloud Run 鏈嶅姟 ${SERVICE_NAME}锛堝畬鏁翠繚鐣欏凡鏈夌幆澧冨彉閲忋€丟mail 瀵嗛挜涓?Firestore 鏁版嵁锛?.."
+  info "更新 Cloud Run 服务 ${SERVICE_NAME}"
   gcloud run deploy "${SERVICE_NAME}" \
     --image="${IMAGE}" \
     --region="${REGION}" \
@@ -339,12 +334,12 @@ deploy_cloudrun_incremental_update() {
     --project="${PROJECT_ID}" \
     --update-env-vars="MISSLSF_PUBLIC_URL=${SERVICE_URL}" \
     --quiet >/dev/null
-  info "Cloud Run 澧為噺鍗囩骇瀹屾垚: ${SERVICE_URL}"
+  info "服务已更新 ${SERVICE_URL}"
 }
 
 ensure_scheduler() {
   SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --region="${REGION}" --project="${PROJECT_ID}" --format='value(status.url)')"
-  info "閰嶇疆姣忓垎閽?Cloud Scheduler OIDC 宸℃浠诲姟 (${SCHEDULER_JOB})..."
+  info "配置每分钟运行的任务 ${SCHEDULER_JOB}"
   if gcloud scheduler jobs describe "${SCHEDULER_JOB}" --location="${REGION}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
     gcloud scheduler jobs update http "${SCHEDULER_JOB}" \
       --location="${REGION}" \
@@ -371,17 +366,17 @@ ensure_scheduler() {
 cmd_pair() {
   require_project
   SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --region="${REGION}" --project="${PROJECT_ID}" --format='value(status.url)')"
-  info "浣跨敤鍙椾繚鎶ょ殑 OIDC 韬唤绛惧彂涓€娆℃€?5 鍒嗛挓璁惧閰嶅鐮?.."
+  info "申请 5 分钟有效的一次性配对码"
   ID_TOKEN="$(gcloud auth print-identity-token --impersonate-service-account="$(scheduler_sa_email)" --audiences="${SERVICE_URL}" --include-email)"
   RESP="$(curl -sfS -X POST "${SERVICE_URL}/internal/v1/pairing-session" -H "Authorization: Bearer ${ID_TOKEN}")"
   echo ""
-  echo "================ 鎵嬫満閰嶅淇℃伅 (5 鍒嗛挓鍐呮湁鏁堬紝鍗曟浣跨敤) ================"
+  echo "手机配对信息（5 分钟内有效，仅使用一次，请勿转发）"
   echo "${RESP}" | python3 -m json.tool 2>/dev/null || echo "${RESP}"
   if command -v qrencode >/dev/null 2>&1; then
     QR_PAYLOAD="$(echo "${RESP}" | python3 -c 'import sys,json; print(json.load(sys.stdin)["qrPayload"])')"
     qrencode -t ANSIUTF8 "${QR_PAYLOAD}"
   else
-    echo "鎻愮ず: 鍙湪 Android 绔€夋嫨銆屾墜鍔ㄨ緭鍏ラ厤瀵圭爜銆嶏紝鏍稿鏈嶅姟鍩熷悕涓庨」鐩?ID 鍚庡畬鎴愮粦瀹氥€?
+    echo "可在 Android 应用中手动输入配对信息。"
   fi
   echo "======================================================================"
 }
@@ -393,17 +388,17 @@ cmd_grant_vm() {
     case "$1" in
       --zone) zone="$2"; shift 2 ;;
       --instance) instance="$2"; shift 2 ;;
-      *) die "鏈煡鍙傛暟: $1" ;;
+      *) die "未知参数 $1" ;;
     esac
   done
-  [[ -n "${zone}" && -n "${instance}" ]] || die "鐢ㄦ硶: $0 grant-vm --zone <ZONE> --instance <INSTANCE_NAME>"
-  info "浠呭鍗曚釜瀹炰緥 ${instance} (${zone}) 鎺堜簣鍚仠鏉冮檺 ${POWER_ROLE_ID}..."
+  [[ -n "${zone}" && -n "${instance}" ]] || die "用法 $0 grant-vm --zone <ZONE> --instance <NAME>"
+  info "授予实例 ${instance} (${zone}) 启停权限"
   gcloud compute instances add-iam-policy-binding "${instance}" \
     --zone="${zone}" \
     --project="${PROJECT_ID}" \
     --member="serviceAccount:$(control_sa_email)" \
     --role="projects/${PROJECT_ID}/roles/${POWER_ROLE_ID}"
-  info "鎺堟潈瀹屾垚銆傚叾浠栨湭鎺堟潈瀹炰緥鍧囦笉鍙楀奖鍝嶃€?
+  info "授权完成"
 }
 
 cmd_revoke_vm() {
@@ -413,46 +408,47 @@ cmd_revoke_vm() {
     case "$1" in
       --zone) zone="$2"; shift 2 ;;
       --instance) instance="$2"; shift 2 ;;
-      *) die "鏈煡鍙傛暟: $1" ;;
+      *) die "未知参数 $1" ;;
     esac
   done
-  [[ -n "${zone}" && -n "${instance}" ]] || die "鐢ㄦ硶: $0 revoke-vm --zone <ZONE> --instance <INSTANCE_NAME>"
-  info "鎾ら攢鍗曚釜瀹炰緥 ${instance} (${zone}) 鐨勫惎鍋滄潈闄?.."
+  [[ -n "${zone}" && -n "${instance}" ]] || die "用法 $0 revoke-vm --zone <ZONE> --instance <NAME>"
+  info "撤销实例 ${instance} (${zone}) 启停权限"
   gcloud compute instances remove-iam-policy-binding "${instance}" \
     --zone="${zone}" \
     --project="${PROJECT_ID}" \
     --member="serviceAccount:$(control_sa_email)" \
     --role="projects/${PROJECT_ID}/roles/${POWER_ROLE_ID}"
-  info "宸叉挙閿€璇ュ疄渚嬬殑鐢垫簮绠＄悊鏉冮檺锛屽彧璇绘祦閲忕粺璁′粛鍙甯稿伐浣溿€?
+  info "撤销完成"
 }
 
 cmd_doctor() {
   require_project
-  info "姝ｅ湪鎵ц misslsf 鎺у埗鏈嶅姟鍋ュ悍妫€鏌?.."
+  info "检查服务健康状态"
   SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --region="${REGION}" --project="${PROJECT_ID}" --format='value(status.url)')"
   echo "Cloud Run URL : ${SERVICE_URL}"
   curl -sfS "${SERVICE_URL}/api/v1/health" | python3 -m json.tool 2>/dev/null || curl -sfS "${SERVICE_URL}/api/v1/health"
   echo ""
-  info "妫€鏌?Cloud Scheduler 宸℃鐘舵€?"
+  info "检查定时任务"
   gcloud scheduler jobs describe "${SCHEDULER_JOB}" --location="${REGION}" --project="${PROJECT_ID}" --format='table(name,schedule,state,lastAttemptTime,status.code)'
   echo ""
-  info "妫€鏌?Firestore 澶嶅悎绱㈠紩鐘舵€?"
+  info "检查 Firestore 索引"
   gcloud firestore indexes composite list --database="(default)" --project="${PROJECT_ID}" --format='table(name.basename(),queryScope,state,fields)'
 }
 
 cmd_uninstall() {
   require_project
   cat <<EOF
-================ misslsf 鍗歌浇纭 ================
-鍗冲皢浠呭垹闄ゆ湰宸ュ叿鍒涘缓鐨勬帶鍒惰祫婧愶紙椤圭洰: ${PROJECT_ID}锛夛細
-  - Cloud Scheduler 浠诲姟: ${SCHEDULER_JOB}
-  - Cloud Run 鏈嶅姟      : ${SERVICE_NAME}
-  - Secret Manager 瀵嗛挜 : ${JWT_SECRET_NAME}, ${SMTP_SECRET_NAME} (鑻ュ瓨鍦?
-  - 鏈嶅姟璐﹀彿            : $(control_sa_email), $(scheduler_sa_email)
+================ misslsf 卸载预览 ================
+项目 ${PROJECT_ID}
+  - 定时任务 ${SCHEDULER_JOB}
+  - Cloud Run 服务 ${SERVICE_NAME}
+  - 密钥 ${JWT_SECRET_NAME}, ${SMTP_SECRET_NAME}（如存在）
+  - 服务账号 $(control_sa_email), $(scheduler_sa_email)
 
-銆愮粷瀵逛笉浼氳Е纰般€戞偍鐨?Compute Engine 涓氬姟涓绘満銆佺鐩樸€侀潤鎬?IP銆乂PC 涓庨槻鐏瑙勫垯銆?EOF
-  read -r -p "杈撳叆 UNINSTALL 纭鍗歌浇: " confirm
-  [[ "${confirm}" == "UNINSTALL" ]] || die "宸插彇娑堝嵏杞姐€?
+保留虚拟机、网络、Firestore 数据库和镜像仓库。保留的资源可能继续计费。
+EOF
+  read -r -p "输入 UNINSTALL 确认删除上述控制资源 " confirm
+  [[ "${confirm}" == "UNINSTALL" ]] || die "已取消卸载"
 
   gcloud scheduler jobs delete "${SCHEDULER_JOB}" --location="${REGION}" --project="${PROJECT_ID}" --quiet || true
   gcloud run services delete "${SERVICE_NAME}" --region="${REGION}" --project="${PROJECT_ID}" --quiet || true
@@ -466,7 +462,7 @@ cmd_uninstall() {
     --role="roles/datastore.user" --quiet || true
   gcloud iam service-accounts delete "$(control_sa_email)" --project="${PROJECT_ID}" --quiet || true
   gcloud iam service-accounts delete "$(scheduler_sa_email)" --project="${PROJECT_ID}" --quiet || true
-  info "鍗歌浇瀹屾垚銆備笟鍔℃湇鍔″櫒涓?Firestore 鍘嗗彶闆嗗悎鍧囧凡瀹夊叏淇濈暀锛堝闇€娓呯┖鏁版嵁鍙湪 Firestore 鎺у埗鍙版墜鍔ㄥ垹闄ら泦鍚堬級銆?
+  info "卸载流程结束，请检查上方错误。Firestore 数据保留。"
 }
 
 CMD="${1:-}"
@@ -482,19 +478,19 @@ case "${CMD}" in
     ensure_secrets
     deploy_cloudrun_initial
     ensure_scheduler
-    info "棣栨閮ㄧ讲瀹屾垚锛佸闇€绛惧彂鎵嬫満閰嶅鐮侊紝璇疯繍琛? ./deploy/gcp-deploy.sh pair"
+    info "部署完成，使用 $0 pair 配对手机"
     ;;
   update)
     require_project
     ensure_firestore_indexes
     deploy_cloudrun_incremental_update
     ensure_scheduler
-    info "澧為噺鍗囩骇瀹屾垚锛佸叏閮?Firestore 鏁版嵁銆丟mail 閭瀵嗛挜涓庣幇鏈夐厤瀵硅澶囧潎宸蹭繚鐣欍€?
+    info "增量更新完成"
     ;;
   fix-indexes)
     require_project
     ensure_firestore_indexes
-    info "Firestore 澶嶅悎绱㈠紩澧為噺淇瀹屾垚锛堟湭淇敼鎴栧垹闄や换浣曟暟鎹級銆?
+    info "Firestore 索引检查完成"
     ;;
   pair) cmd_pair ;;
   grant-vm) cmd_grant_vm "$@" ;;
@@ -503,8 +499,8 @@ case "${CMD}" in
   uninstall) cmd_uninstall ;;
   *)
     cat <<USAGE
-鐢ㄦ硶: $0 <deploy|update|fix-indexes|pair|grant-vm|revoke-vm|doctor|uninstall>
-绀轰緥:
+用法 $0 <deploy|update|fix-indexes|pair|grant-vm|revoke-vm|doctor|uninstall>
+示例
   MISSLSF_PROJECT_ID=my-project $0 deploy
   $0 update
   $0 fix-indexes

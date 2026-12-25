@@ -586,6 +586,9 @@ func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string,
 	e.handlePeriodRollover(ctx, ownerID, p, win.PeriodKey, now)
 
 	st, err := e.repo.GetPolicyPeriod(ctx, ownerID, p.PolicyID, win.PeriodKey)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
 	if err != nil {
 		st = store.PolicyPeriodState{
 			PolicyID:       p.PolicyID,
@@ -602,7 +605,7 @@ func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string,
 	var allSpans []period.IntervalSpan
 	var hasMissingGap bool
 	var earliestTracking time.Time
-	var missing15mRunningTargets []string
+	var missingRunning, missingUnresolved bool
 	anyDelayed := false
 	anyFailed := false
 	allStopped := len(p.Targets) > 0
@@ -610,9 +613,12 @@ func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string,
 	for _, nk := range p.Members {
 		nd, err := e.repo.GetNode(ctx, ownerID, nk)
 		if err != nil {
-			continue
+			return err
 		}
-		eg, ig, spans, _ := e.sampling.ComputeNodeUsageInWindow(ctx, ownerID, nk, spec, win.PeriodKey)
+		eg, ig, spans, err := e.sampling.ComputeNodeUsageInWindow(ctx, ownerID, nk, spec, win.PeriodKey)
+		if err != nil {
+			return err
+		}
 		rawUsed += selectDirectionBytes(p.Direction, eg, ig)
 		allSpans = append(allSpans, spans...)
 
@@ -622,13 +628,16 @@ func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string,
 		if !nd.TrackingStartAt.IsZero() && (earliestTracking.IsZero() || nd.TrackingStartAt.Before(earliestTracking)) {
 			earliestTracking = nd.TrackingStartAt
 		}
+		if !nd.MissingDataSince.IsZero() && now.Sub(nd.MissingDataSince) >= MissingProtectThreshold {
+			missingUnresolved = true
+			if nd.State == "RUNNING" {
+				missingRunning = true
+			}
+		}
 		if nd.State == "RUNNING" {
 			allStopped = false
 			if !nd.MissingDataSince.IsZero() {
 				anyDelayed = true
-				if now.Sub(nd.MissingDataSince) >= MissingProtectThreshold {
-					missing15mRunningTargets = append(missing15mRunningTargets, nk)
-				}
 			}
 		}
 		if nd.RebuiltMismatch {
@@ -690,6 +699,7 @@ func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string,
 
 	// If disabled, unlimited, or paused for this period -> release locks owned by this policy and persist state
 	if !p.Enabled || p.Unlimited || p.PausedForPeriodKey == win.PeriodKey {
+		st.MissingDataAlerted = false
 		e.releaseLocksForPolicy(ctx, ownerID, p.PolicyID, win.PeriodKey, false, now)
 		return e.repo.SavePolicyPeriod(ctx, st)
 	}
@@ -697,7 +707,14 @@ func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string,
 	unit := units.Unit(p.DisplayUnit)
 
 	// Optional missing-data protection (only when explicitly enabled & running instance lacks data >= 15m)
-	if p.Mode == "auto_stop" && p.MissingDataProtectEnabled && len(missing15mRunningTargets) > 0 && !st.MissingDataAlerted {
+	// A stopped VM cannot supply new samples. Keep protection until the gap
+	// clears, the policy changes or this period ends. Alert once per episode.
+	missingActive := p.Mode == "auto_stop" && p.MissingDataProtectEnabled && (missingRunning || (st.MissingDataAlerted && missingUnresolved))
+	if !missingActive {
+		st.MissingDataAlerted = false
+	}
+	if missingActive && !st.MissingDataAlerted {
+		st.MissingDataEpisode++
 		st.MissingDataAlerted = true
 		_ = e.notifier.Dispatch(ctx, notify.Message{
 			OwnerID:   ownerID,
@@ -711,8 +728,12 @@ func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string,
 			Action:    "missing_data_protect_stop",
 			Result:    "triggered",
 		})
+	}
+	if missingActive && totalUsed < triggerLine {
 		for _, tk := range p.Targets {
-			_ = e.triggerAutoStop(ctx, ownerID, p, win.PeriodKey, tk, totalUsed, "missing_data", now)
+			if err := e.triggerAutoStop(ctx, ownerID, p, win.PeriodKey, tk, totalUsed, "missing_data", max(1, st.MissingDataEpisode), now); err != nil {
+				st.HealthStatus = "failed"
+			}
 		}
 	}
 
@@ -796,11 +817,11 @@ func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string,
 			})
 		}
 		for _, tk := range p.Targets {
-			if err := e.triggerAutoStop(ctx, ownerID, p, win.PeriodKey, tk, totalUsed, "quota_auto", now); err != nil {
+			if err := e.triggerAutoStop(ctx, ownerID, p, win.PeriodKey, tk, totalUsed, "quota_auto", 1, now); err != nil {
 				st.HealthStatus = "failed"
 			}
 		}
-	} else {
+	} else if !missingActive {
 		// Usage is below trigger line (e.g., user increased quota via OverridePolicy) -> release lock
 		e.releaseLocksForPolicy(ctx, ownerID, p.PolicyID, win.PeriodKey, false, now)
 	}
@@ -893,7 +914,7 @@ func (e *PolicyEngine) releaseLocksForPolicy(ctx context.Context, ownerID, polic
 	}
 }
 
-func (e *PolicyEngine) triggerAutoStop(ctx context.Context, ownerID string, p store.Policy, periodKey, nodeKey string, snapshotBytes int64, trigger string, now time.Time) error {
+func (e *PolicyEngine) triggerAutoStop(ctx context.Context, ownerID string, p store.Policy, periodKey, nodeKey string, snapshotBytes int64, trigger string, seq int, now time.Time) error {
 	unlock := e.lockNode(ownerID, nodeKey)
 	defer unlock()
 
@@ -908,8 +929,8 @@ func (e *PolicyEngine) triggerAutoStop(ctx context.Context, ownerID string, p st
 		return ErrManagedGroupRO
 	}
 
-	// Deterministic idempotency key per (owner, policy, period, instance, seq=1)
-	actionKey := buildActionKey(ownerID, p.PolicyID, periodKey, nd.InstanceID, trigger, 1)
+	// Deterministic idempotency key per (owner, policy, period, instance, trigger, episode)
+	actionKey := buildActionKey(ownerID, p.PolicyID, periodKey, nd.InstanceID, trigger, seq)
 
 	// Verify live state before submitting stop (PRD §6.2 item 3 & 4)
 	live, gErr := e.provider.GetInstance(ctx, nd.ProjectID, nd.Zone, nd.Name)
@@ -946,7 +967,9 @@ func (e *PolicyEngine) triggerAutoStop(ctx context.Context, ownerID string, p st
 			StoppedByThisPolicy: !alreadyStopped,
 		}
 		nd.UpdatedAt = now
-		_ = e.repo.SaveNode(ctx, nd)
+		if err := e.repo.SaveNode(ctx, nd); err != nil {
+			return err
+		}
 	}
 
 	act := store.PowerAction{
@@ -1036,7 +1059,7 @@ func (e *PolicyEngine) enforceActiveLockOnRunningNode(ctx context.Context, owner
 		ActionKey:     actKey,
 		OwnerID:       ownerID,
 		NodeKey:       fresh.NodeKey,
-		NodeAlias:     displayAlias(fresh),
+		NodeAlias: displayAlias(fresh),
 		InstanceID:    fresh.InstanceID,
 		PolicyID:      lock.PolicyID,
 		PeriodKey:     lock.PeriodKey,

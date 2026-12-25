@@ -901,3 +901,54 @@ func (s *Store) SaveIdempotency(_ context.Context, rec store.IdempotencyRecord) 
 	s.idempotency[rec.Key] = rec
 	return nil
 }
+
+// RestoreOwnership commits only mapping changes and the success event together.
+// Never replace a live credential or its access state with a snapshot.
+func (s *Store) RestoreOwnership(ctx context.Context, migrationID string, event store.AuditEvent) error {
+	owner := event.OwnerID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snap, ok := s.migrationSnapshots[owner]
+	if !ok {
+		return store.ErrNotFound
+	}
+	if snap.OwnerID != owner || snap.MigrationID != migrationID {
+		return store.ErrVersionConflict
+	}
+	var live store.MigrationSnapshot
+	for _, old := range snap.Members {
+		v, ok := s.members[key2(owner, old.MemberID)]
+		if !ok {
+			return store.ErrNotFound
+		}
+		live.Members = append(live.Members, v)
+	}
+	for _, old := range snap.Devices {
+		v, ok := s.memberDevices[key2(owner, old.DeviceID)]
+		if !ok {
+			return store.ErrNotFound
+		}
+		live.Devices = append(live.Devices, v)
+	}
+	for _, old := range snap.Grants {
+		v, ok := s.peerGrants[key2(owner, old.GrantID)]
+		if !ok {
+			return store.ErrNotFound
+		}
+		live.Grants = append(live.Grants, v)
+	}
+	if err := store.RestoreMappings(snap, &live, event.TimestampUtc); err != nil {
+		return err
+	}
+	for _, v := range live.Members {
+		s.members[key2(owner, v.MemberID)] = v
+	}
+	for _, v := range live.Devices {
+		s.memberDevices[key2(owner, v.DeviceID)] = v
+	}
+	for _, v := range live.Grants {
+		s.peerGrants[key2(owner, v.GrantID)] = v
+	}
+	s.auditEvents[owner] = append(s.auditEvents[owner], event)
+	return nil
+}

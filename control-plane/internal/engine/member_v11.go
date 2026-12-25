@@ -296,12 +296,23 @@ func (e *MemberEngine) ApplyMigration(ctx context.Context, ownerID string, req a
 	now := e.nowFunc()
 
 	// Save full pre-migration snapshot for rollback (V1.1 §3.2 item 1 & 6)
-	allMembers, _ := e.repo.ListMembers(ctx, ownerID)
-	allDevices, _ := e.repo.ListMemberDevices(ctx, ownerID, "")
-	allGrants, _ := e.repo.ListPeerGrants(ctx, ownerID)
+	allMembers, err := e.repo.ListMembers(ctx, ownerID)
+	if err != nil {
+		return apiv1.MigrationApplyResponse{}, err
+	}
+	allDevices, err := e.repo.ListMemberDevices(ctx, ownerID, "")
+	if err != nil {
+		return apiv1.MigrationApplyResponse{}, err
+	}
+	allGrants, err := e.repo.ListPeerGrants(ctx, ownerID)
+	if err != nil {
+		return apiv1.MigrationApplyResponse{}, err
+	}
 	var nextVer int64 = 1
 	if prevSnap, err := e.repo.GetLatestMigrationSnapshot(ctx, ownerID); err == nil {
 		nextVer = prevSnap.MigrationVersion + 1
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return apiv1.MigrationApplyResponse{}, err
 	}
 	snap := store.MigrationSnapshot{
 		OwnerID:          ownerID,
@@ -519,48 +530,14 @@ func (e *MemberEngine) RollbackMigration(ctx context.Context, ownerID string) er
 	defer e.mu.Unlock()
 
 	snap, err := e.repo.GetLatestMigrationSnapshot(ctx, ownerID)
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		return ErrNoMigrationToUndo
 	}
+	if err != nil {
+		return err
+	}
 	now := e.nowFunc()
-
-	// Build current live security status sets so rollback NEVER lifts post-migration bans/revocations!
-	curMembers, _ := e.repo.ListMembers(ctx, ownerID)
-	blacklistedMember := make(map[string]bool)
-	for _, m := range curMembers {
-		if m.Blacklisted {
-			blacklistedMember[m.MemberID] = true
-		}
-	}
-	curGrants, _ := e.repo.ListPeerGrants(ctx, ownerID)
-	revokedGrantStatus := make(map[string]string)
-	for _, g := range curGrants {
-		if g.Status == "revoked" || g.Status == "blacklisted" {
-			revokedGrantStatus[g.GrantID] = g.Status
-		}
-	}
-
-	for _, m := range snap.Members {
-		if blacklistedMember[m.MemberID] {
-			m.Blacklisted = true
-			m.Status = "blacklisted"
-		}
-		m.UpdatedAt = now
-		_ = e.repo.SaveMember(ctx, m)
-	}
-	for _, d := range snap.Devices {
-		d.UpdatedAt = now
-		_ = e.repo.SaveMemberDevice(ctx, d)
-	}
-	for _, g := range snap.Grants {
-		if st, dead := revokedGrantStatus[g.GrantID]; dead {
-			g.Status = st
-		}
-		g.UpdatedAt = now
-		_ = e.repo.SavePeerGrant(ctx, g)
-	}
-
-	_ = e.repo.AppendAuditEvent(ctx, store.AuditEvent{
+	return e.repo.RestoreOwnership(ctx, snap.MigrationID, store.AuditEvent{
 		EventID:      "ev_" + auth.RandomHex(10),
 		OwnerID:      ownerID,
 		TimestampUtc: now,
@@ -570,7 +547,6 @@ func (e *MemberEngine) RollbackMigration(ctx context.Context, ownerID string) er
 		Result:       "succeeded",
 		Message:      fmt.Sprintf("已回滚归属映射到迁移前快照 %s（已吊销密钥与黑名单保持有效未复活）", snap.MigrationID),
 	})
-	return nil
 }
 
 // CreateDeviceBinding generates a 5-minute single-use binding code to add a new owner device (e.g. 雷神笔记本)

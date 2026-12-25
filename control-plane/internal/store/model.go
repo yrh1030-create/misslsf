@@ -175,6 +175,7 @@ type PolicyPeriodState struct {
 	TrackingStartAt     time.Time          `json:"trackingStartAt,omitempty"`
 	FiredAlertKeys      map[string]bool    `json:"firedAlertKeys"`
 	BreachNotified      bool               `json:"breachNotified"`
+	MissingDataEpisode  int                `json:"missingDataEpisode"`
 	MissingDataAlerted  bool               `json:"missingDataAlerted"`
 	ManualAdjustments   []ManualAdjustment `json:"manualAdjustments,omitempty"`
 	LastEvaluatedAt     time.Time          `json:"lastEvaluatedAt"`
