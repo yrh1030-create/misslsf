@@ -26,7 +26,7 @@ import (
 	apiv1 "github.com/misslsf/misslsf/pkg/api/v1"
 )
 
-const agentVersion = "1.0.0"
+const agentVersion = "1.2.0"
 
 type agentConfig struct {
 	Endpoint      string `json:"endpoint"`
@@ -211,12 +211,14 @@ func main() {
 		if !changed {
 			return
 		}
-		absent, applyErr := rec.ApplySync(syncResp)
+		applyRes, applyErr := rec.ApplySync(syncResp)
 		ack := apiv1.AgentAckRequest{
-			ConfigRevision: syncResp.ConfigRevision,
-			AppliedAtUtc:   time.Now().UTC().Format(time.RFC3339),
-			VerifiedAbsent: absent,
-			Status:         "applied",
+			ConfigRevision:  syncResp.ConfigRevision,
+			AppliedAtUtc:    time.Now().UTC().Format(time.RFC3339),
+			Mode:            syncResp.Mode,
+			VerifiedPresent: applyRes.VerifiedPresent,
+			VerifiedAbsent:  applyRes.VerifiedAbsent,
+			Status:          "applied",
 		}
 		if applyErr != nil {
 			ack.Status = "failed"

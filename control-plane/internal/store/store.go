@@ -77,12 +77,18 @@ type Repository interface {
 
 	SaveInvite(ctx context.Context, inv Invite) error
 	GetInviteByCode(ctx context.Context, code string) (Invite, error)
+	GetInviteByTicketHash(ctx context.Context, ticketHash string) (Invite, error)
 	GetInviteByID(ctx context.Context, ownerID, inviteID string) (Invite, error)
 	ListInvites(ctx context.Context, ownerID string) ([]Invite, error)
 
 	SaveGuestRequest(ctx context.Context, req PendingGuestRequest) error
 	GetGuestRequest(ctx context.Context, requestID string) (PendingGuestRequest, error)
 	ListGuestRequests(ctx context.Context, ownerID string) ([]PendingGuestRequest, error)
+
+	// V1.2: Cross-instance atomic web Clash application transactions (memstore & firestore)
+	SubmitWebApplication(ctx context.Context, op SubmitWebAppOp) (PendingGuestRequest, bool, error)
+	RejectWebApplication(ctx context.Context, op RejectWebAppOp) (PendingGuestRequest, error)
+	CancelWebApplication(ctx context.Context, op CancelWebAppOp) (PendingGuestRequest, error)
 
 	SaveRevocation(ctx context.Context, rev Revocation) error
 	ListRevocations(ctx context.Context, ownerID string) ([]Revocation, error)

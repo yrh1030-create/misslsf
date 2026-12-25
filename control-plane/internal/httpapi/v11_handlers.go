@@ -201,11 +201,16 @@ func (s *Server) handleUnifiedHealth(w http.ResponseWriter, r *http.Request, cla
 		protSummary = strings.Join(notes, "；")
 	}
 
+	caps := []string{}
+	if s.members.IsWebClashEnabled(r.Context(), claims.OwnerID) {
+		caps = append(caps, "web_clash_v2")
+	}
+
 	writeJSON(w, http.StatusOK, apiv1.UnifiedHealthResponse{
 		Status:              overallStatus,
 		ProtectionStatus:    protStatus,
 		ProtectionSummary:   protSummary,
-		APIVersion:          apiv1.APIVersionV11,
+		APIVersion:          apiv1.APIVersionV12,
 		MinAppVersion:       apiv1.MinAppVersion,
 		ProjectID:           acc.ProjectID,
 		Provider:            acc.Provider,
@@ -215,6 +220,7 @@ func (s *Server) handleUnifiedHealth(w http.ResponseWriter, r *http.Request, cla
 		CloudScheduler:      sched,
 		NotificationChannel: notifComp,
 		Nodes:               nodeHealths,
+		Capabilities:        caps,
 	})
 }
 

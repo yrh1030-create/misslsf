@@ -37,6 +37,7 @@ type Server struct {
 	defaultProject  string
 	publicEndpoint  string
 	nowFunc         func() time.Time
+	guestLimiter    *fixedWindowLimiter
 	mux             *http.ServeMux
 }
 
@@ -62,6 +63,7 @@ func NewServer(
 		defaultProject: defaultProject,
 		publicEndpoint: strings.TrimRight(publicEndpoint, "/"),
 		nowFunc:        func() time.Time { return time.Now().UTC() },
+		guestLimiter:   newFixedWindowLimiter(),
 		mux:            http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -145,8 +147,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /internal/v1/cron/tick", s.withSchedulerAuth(s.handleCronTick))
 	s.mux.HandleFunc("POST /internal/v1/pairing-session", s.withSchedulerAuth(s.handleInternalCreatePairing))
 
-	// V1.1 Incremental Routes
+	// V1.1 & V1.2 Incremental Routes
 	s.registerV11Routes()
+	s.registerV12Routes()
 }
 
 // --- Auth Middlewares ---
@@ -235,7 +238,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, apiv1.HealthResponse{
 		Status:           "ok",
-		APIVersion:       apiv1.APIVersionV11,
+		APIVersion:       apiv1.APIVersionV12,
 		MinAppVersion:    apiv1.MinAppVersion,
 		ProjectID:        s.defaultProject,
 		Provider:         s.provider.ProviderName(),
@@ -854,36 +857,70 @@ func (s *Server) handleCreateInvite(w http.ResponseWriter, r *http.Request, clai
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	inv, err := s.members.CreateInvite(r.Context(), claims.OwnerID, s.publicEndpoint, req)
+	var (
+		inv apiv1.InviteDTO
+		err error
+	)
+	if req.Mode == "web_clash" {
+		inv, err = s.members.CreateWebClashInvite(r.Context(), claims.OwnerID, s.publicEndpoint, req)
+	} else {
+		inv, err = s.members.CreateInvite(r.Context(), claims.OwnerID, s.publicEndpoint, req)
+	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVITE_FAILED", err.Error())
+		status := http.StatusBadRequest
+		if errors.Is(err, engine.ErrWebClashDisabled) {
+			status = http.StatusForbidden
+		}
+		writeError(w, status, "INVITE_FAILED", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, inv)
 }
 
 func (s *Server) handleListGuestRequests(w http.ResponseWriter, r *http.Request, claims auth.DeviceClaims) {
-	list, err := s.repo.ListGuestRequests(r.Context(), claims.OwnerID)
+	list, err := s.members.ListOwnerGuestRequestsV12(r.Context(), claims.OwnerID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "REQUESTS_FAILED", err.Error())
 		return
 	}
-	for i := range list {
-		if list[i].Status == "pending_approval" && !list[i].ReviewPending(s.nowFunc()) {
-			list[i].Status = "expired"
-		}
-	}
 	if list == nil {
-		list = make([]store.PendingGuestRequest, 0)
+		list = make([]apiv1.OwnerGuestRequestDTO, 0)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"requests": list})
 }
 
 func (s *Server) handleApproveGuestRequest(w http.ResponseWriter, r *http.Request, claims auth.DeviceClaims) {
 	reqID := r.PathValue("requestId")
+	bodyBytes, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	trimmed := strings.TrimSpace(string(bodyBytes))
+
+	// Check if target request is a V1.2 web_clash request: legacy callers MUST NOT bypass 8-digit verification! (C19)
+	if existing, err := s.repo.GetGuestRequest(r.Context(), reqID); err == nil && existing.OwnerID == claims.OwnerID && existing.Mode == "web_clash" {
+		var v12Req apiv1.ApproveGuestRequestV12
+		if trimmed == "" || trimmed == "{}" {
+			writeError(w, http.StatusUpgradeRequired, "UPGRADE_REQUIRED", engine.ErrUpgradeRequired.Error())
+			return
+		}
+		if err := json.Unmarshal(bodyBytes, &v12Req); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_JSON", "审批参数格式无效")
+			return
+		}
+		if !v12Req.VerifiedCodeConfirmed {
+			writeError(w, http.StatusPreconditionRequired, "VERIFY_CONFIRM_REQUIRED", engine.ErrVerifyConfirmReq.Error())
+			return
+		}
+		res, err := s.members.ApproveGuestRequestV12(r.Context(), claims.OwnerID, reqID, "device:"+claims.DeviceID, v12Req)
+		if err != nil {
+			s.writeApproveError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
 	dev, cfgs, err := s.members.ApproveGuestRequest(r.Context(), claims.OwnerID, reqID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "APPROVE_FAILED", err.Error())
+		s.writeApproveError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"device": dev, "nodeConfigs": cfgs})

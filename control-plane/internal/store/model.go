@@ -15,6 +15,7 @@ type Account struct {
 	ControlEndpoint  string    `json:"controlEndpoint"`
 	LastCloudTickAt  time.Time `json:"lastCloudTickAt"`
 	LastTickError    string    `json:"lastTickError,omitempty"`
+	WebClashMode     string    `json:"webClashMode,omitempty"` // "" (inherit server default) | "enabled" | "disabled"
 	CreatedAt        time.Time `json:"createdAt"`
 	UpdatedAt        time.Time `json:"updatedAt"`
 }
@@ -236,6 +237,7 @@ type Member struct {
 	BreachNotifiedKey  string    `json:"breachNotifiedKey,omitempty"`
 	LegacyMemberIDs    []string  `json:"legacyMemberIds,omitempty"` // Preserves usage history across V1.1 owner consolidation
 	MigratedIntoID     string    `json:"migratedIntoId,omitempty"`  // Non-empty when legacy duplicate shell was merged
+	PermissionVersion  int64     `json:"permissionVersion,omitempty"` // V1.2: bumped whenever scope/quota/limit/expiry/status changes
 	CreatedAt          time.Time `json:"createdAt"`
 	UpdatedAt          time.Time `json:"updatedAt"`
 }
@@ -267,6 +269,10 @@ type PeerGrant struct {
 	Status           string    `json:"status"`    // pending | active | paused | revoked | blacklisted
 	SyncState        string    `json:"syncState"` // submitted | executing | applied | partial | offline_pending | failed
 	RequiredRevision int64     `json:"requiredRevision"`
+	GrantVersion     int64     `json:"grantVersion,omitempty"`    // V1.2: per-grant version for prepare verification
+	AppliedRevision  int64     `json:"appliedRevision,omitempty"` // V1.2: last verified node revision
+	AppliedAtUtc     time.Time `json:"appliedAtUtc,omitempty"`    // V1.2: timestamp when live wg dump confirmed grant active
+	VerifiedLive     bool      `json:"verifiedLive,omitempty"`    // V1.2: strictly set ONLY from live VerifiedPresent ack
 	LastHandshakeAt  time.Time `json:"lastHandshakeAt,omitempty"`
 	MultiSourceHint  bool      `json:"multiSourceHint"`
 	CreatedAt        time.Time `json:"createdAt"`
@@ -274,43 +280,60 @@ type PeerGrant struct {
 }
 
 type Invite struct {
-	InviteID         string    `json:"inviteId"`
-	InviteCode       string    `json:"inviteCode"`
-	OwnerID          string    `json:"ownerId"`
-	MemberID         string    `json:"memberId"`
-	DisplayName      string    `json:"displayName"`
-	AllowedNodes     []string  `json:"allowedNodes"`
-	DeviceLimit      int       `json:"deviceLimit"`
-	QuotaUnlimited   bool      `json:"quotaUnlimited"`
-	QuotaLimitBytes  int64     `json:"quotaLimitBytes"`
-	QuotaDisplayUnit string    `json:"quotaDisplayUnit"`
-	QuotaDirection   string    `json:"quotaDirection"`
-	QuotaMode        string    `json:"quotaMode"`
-	MemberExpiresUtc time.Time `json:"memberExpiresUtc,omitempty"`
-	Status           string    `json:"status"` // active | submitted | approved | revoked | expired
-	ExpiresAtUtc     time.Time `json:"expiresAtUtc"`
-	CreatedAt        time.Time `json:"createdAt"`
+	InviteID          string            `json:"inviteId"`
+	InviteCode        string            `json:"inviteCode"`
+	Mode              string            `json:"mode,omitempty"`              // "" | "legacy" | "web_clash"
+	TicketHash        string            `json:"ticketHash,omitempty"`        // V1.2: SHA-256 hex of high-entropy web ticket
+	OwnerID           string            `json:"ownerId"`
+	MemberID          string            `json:"memberId"`
+	DisplayName       string            `json:"displayName"`
+	AllowedNodes      []string          `json:"allowedNodes"`
+	NodeRefs          map[string]string `json:"nodeRefs,omitempty"`          // V1.2: opaque nodeRef -> nodeKey
+	PermissionVersion int64             `json:"permissionVersion,omitempty"` // V1.2: member permission version when issued
+	DeviceLimit       int               `json:"deviceLimit"`
+	QuotaUnlimited    bool              `json:"quotaUnlimited"`
+	QuotaLimitBytes   int64             `json:"quotaLimitBytes"`
+	QuotaDisplayUnit  string            `json:"quotaDisplayUnit"`
+	QuotaDirection    string            `json:"quotaDirection"`
+	QuotaMode         string            `json:"quotaMode"`
+	MemberExpiresUtc  time.Time         `json:"memberExpiresUtc,omitempty"`
+	Status            string            `json:"status"` // active | submitted | approved | revoked | expired
+	ApplicationID     string            `json:"applicationId,omitempty"`
+	ExpiresAtUtc      time.Time         `json:"expiresAtUtc"`
+	CreatedAt         time.Time         `json:"createdAt"`
 }
 
 type PendingGuestRequest struct {
-	RequestID        string                                   `json:"requestId"`
-	OwnerID          string                                   `json:"ownerId"`
-	InviteID         string                                   `json:"inviteId,omitempty"`
-	BindingID        string                                   `json:"bindingId,omitempty"`
-	ForOwner         bool                                     `json:"forOwner"`
-	MemberID         string                                   `json:"memberId"`
-	DeviceLabel      string                                   `json:"deviceLabel"`
-	Platform         string                                   `json:"platform,omitempty"`
-	DeviceQuotaBytes int64                                    `json:"deviceQuotaBytes,omitempty"`
-	ApprovedDeviceID string                                   `json:"approvedDeviceId,omitempty"`
-	NodeKeys         map[string]string                        `json:"nodeKeys"`     // nodeKey -> publicKey
-	Fingerprints     map[string]string                        `json:"fingerprints"` // nodeKey -> shortFingerprint
-	PollToken        string                                   `json:"pollToken"`
-	Status           string                                   `json:"status"` // pending_approval | approved | partial_failed | rejected | expired
-	ApprovedCfgs     []apiv1.NonSecretPeerConfig              `json:"approvedCfgs,omitempty"`
-	NodeDelivery     map[string]apiv1.DeviceNodeDeliveryStatus `json:"nodeDelivery,omitempty"`
-	ExpiresAtUtc     time.Time                                `json:"expiresAtUtc"`
-	CreatedAt        time.Time                                `json:"createdAt"`
+	RequestID              string                                   `json:"requestId"`
+	OwnerID                string                                   `json:"ownerId"`
+	Mode                   string                                   `json:"mode,omitempty"` // "" | "legacy" | "web_clash" | "device_binding"
+	InviteID               string                                   `json:"inviteId,omitempty"`
+	BindingID              string                                   `json:"bindingId,omitempty"`
+	ForOwner               bool                                     `json:"forOwner"`
+	MemberID               string                                   `json:"memberId"`
+	DeviceLabel            string                                   `json:"deviceLabel"`
+	Platform               string                                   `json:"platform,omitempty"`
+	DeviceQuotaBytes       int64                                    `json:"deviceQuotaBytes,omitempty"`
+	ApprovedDeviceID       string                                   `json:"approvedDeviceId,omitempty"`
+	NodeKeys               map[string]string                        `json:"nodeKeys"`               // nodeKey -> publicKey
+	NodeRefs               map[string]string                        `json:"nodeRefs,omitempty"`     // opaque nodeRef -> nodeKey
+	Fingerprints           map[string]string                        `json:"fingerprints"`           // nodeKey -> shortFingerprint
+	PollToken              string                                   `json:"pollToken"`              // SHA-256 hex of pollToken
+	VerifyCode             string                                   `json:"verifyCode,omitempty"`   // V1.2: 8-digit random verify code
+	ClientRequestID        string                                   `json:"clientRequestId,omitempty"`
+	RequestDigest          string                                   `json:"requestDigest,omitempty"`
+	RequestVersion         int64                                    `json:"requestVersion,omitempty"`
+	PermissionVersion      int64                                    `json:"permissionVersion,omitempty"`
+	ConfigVersion          int64                                    `json:"configVersion,omitempty"`
+	Status                 string                                   `json:"status"` // pending_approval | approved | partial_failed | rejected | cancelled | expired
+	CancelReason           string                                   `json:"cancelReason,omitempty"`
+	ApprovedCfgs           []apiv1.NonSecretPeerConfig              `json:"approvedCfgs,omitempty"`
+	NodeDelivery           map[string]apiv1.DeviceNodeDeliveryStatus `json:"nodeDelivery,omitempty"`
+	DeliveryExpiresAtUtc   time.Time                                `json:"deliveryExpiresAtUtc,omitempty"`
+	DeliveryRequestedAtUtc time.Time                                `json:"deliveryRequestedAtUtc,omitempty"`
+	LastDeliveryEvent      string                                   `json:"lastDeliveryEvent,omitempty"`
+	ExpiresAtUtc           time.Time                                `json:"expiresAtUtc"`
+	CreatedAt              time.Time                                `json:"createdAt"`
 }
 
 // DeviceBinding is a 5-minute single-use code for onboarding an owner laptop/phone or additional member device (V1.1 §3.3).

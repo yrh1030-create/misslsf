@@ -1,0 +1,33 @@
+# misslsf V1.2 非敏感 Clash Meta / Mihomo 格式兼容性测试样本
+# 仅使用 RFC 5737 保留测试地址与虚构占位密钥，绝不含任何真实私钥、服务器 IP 或个人账户信息。
+proxies:
+  - name: "misslsf-测试东京"
+    type: wireguard
+    server: "203.0.113.10"
+    port: 51820
+    ip: "10.66.66.201"
+    private-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    public-key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+    remote-dns-resolve: true
+    udp: true
+    mtu: 1420
+  - name: "misslsf-测试俄勒冈"
+    type: wireguard
+    server: "198.51.100.20"
+    port: 51820
+    ip: "10.66.66.202"
+    private-key: "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+    public-key: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD="
+    remote-dns-resolve: true
+    udp: true
+    mtu: 1420
+
+proxy-groups:
+  - name: "misslsf-测试分组"
+    type: select
+    proxies:
+      - "misslsf-测试东京"
+      - "misslsf-测试俄勒冈"
+
+rules:
+  - MATCH,misslsf-测试分组

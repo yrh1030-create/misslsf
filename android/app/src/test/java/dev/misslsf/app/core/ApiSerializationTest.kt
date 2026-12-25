@@ -61,4 +61,37 @@ class ApiSerializationTest {
         assertTrue(nd.node.activeLocks.isEmpty())
         assertTrue(nd.recentActions.isEmpty())
     }
+
+    @Test
+    fun decodesV12WebClashContractsAndCapabilities() {
+        val health = json.decodeFromString<UnifiedHealthResponseDto>(
+            """{"status":"ok","apiVersion":"1.2.0","capabilities":["web_clash_v2"],"nodes":null}"""
+        )
+        assertTrue(health.capabilities.contains("web_clash_v2"))
+
+        val inv = json.decodeFromString<InviteDto>(
+            """{"inviteId":"inv_1","mode":"web_clash","displayName":"同学小周","shareUrl":"https://example.run.app/invite#abc","shareText":"测试邀请","expiresAtUtc":"2026-12-25T10:10:00Z"}"""
+        )
+        assertEquals("web_clash", inv.mode)
+        assertTrue(inv.shareUrl.contains("#abc"))
+
+        val reqs = json.decodeFromString<GuestRequestsListResponseDto>(
+            """{"requests":[{"requestId":"gr_1","mode":"web_clash","memberName":"同学小周","deviceLabel":"小米手机","platform":"android","verifyCode":"48217360","verifyCodeDisplay":"4821 7360","requestVersion":2,"permissionVersion":3,"status":"pending_approval","expiresAtUtc":"2026-12-25T10:10:00Z","reviewExpiresAtUtc":"2026-12-25T10:10:00Z","nodes":[{"nodeRef":"nr_1","nodeKey":"p/z/n1","nodeAlias":"东京节点","status":"preparing","connectedObserved":false,"canRetry":true}]}]}"""
+        )
+        assertEquals(1, reqs.requests.size)
+        val r = reqs.requests.first()
+        assertEquals("web_clash", r.mode)
+        assertEquals("4821 7360", r.verifyCodeDisplay)
+        assertEquals(2L, r.requestVersion)
+        assertEquals(3L, r.permissionVersion)
+        assertEquals(1, r.nodes.size)
+        assertEquals("东京节点", r.nodes.first().nodeAlias)
+        assertTrue(r.nodes.first().canRetry)
+
+        val approvePayload = json.encodeToString(
+            ApproveGuestRequestV12Dto(verifiedCodeConfirmed = true, expectedRequestVersion = 2, expectedPermissionVersion = 3)
+        )
+        assertTrue(approvePayload.contains("\"verifiedCodeConfirmed\":true"))
+        assertTrue(approvePayload.contains("\"expectedPermissionVersion\":3"))
+    }
 }

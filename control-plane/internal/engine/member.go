@@ -417,11 +417,12 @@ func (e *MemberEngine) CreateInvite(ctx context.Context, ownerID, endpoint strin
 			QuotaDisplayUnit: dispUnit,
 			QuotaDirection:   dir,
 			QuotaMode:        mode,
-			QuotaTimezone:    period.DefaultGCPTimezone,
-			QuotaResetDay:    1,
-			ExpiresAtUtc:     expAt,
-			CreatedAt:        now,
-			UpdatedAt:        now,
+			QuotaTimezone:     period.DefaultGCPTimezone,
+			QuotaResetDay:     1,
+			PermissionVersion: 1,
+			ExpiresAtUtc:      expAt,
+			CreatedAt:         now,
+			UpdatedAt:         now,
 		}
 		if err := e.repo.SaveMember(ctx, mem); err != nil {
 			return apiv1.InviteDTO{}, err
@@ -619,6 +620,9 @@ func (e *MemberEngine) ApproveGuestRequest(ctx context.Context, ownerID, request
 	greq, err := e.repo.GetGuestRequest(ctx, requestID)
 	if err != nil || greq.OwnerID != ownerID {
 		return store.MemberDevice{}, nil, store.ErrNotFound
+	}
+	if greq.Mode == "web_clash" {
+		return store.MemberDevice{}, nil, ErrUpgradeRequired
 	}
 	if !greq.ReviewPending(now) {
 		return store.MemberDevice{}, nil, errors.New("guest request already processed")
@@ -870,6 +874,7 @@ func (e *MemberEngine) ExecuteMemberAction(ctx context.Context, ownerID, memberI
 				_ = e.repo.SaveMemberDevice(ctx, d)
 			}
 			mem.Status = "revoked"
+			mem.PermissionVersion++
 			mem.UpdatedAt = now
 			_ = e.repo.SaveMember(ctx, mem)
 			e.revokeMemberInvitesLocked(ctx, ownerID, memberID)
@@ -882,6 +887,7 @@ func (e *MemberEngine) ExecuteMemberAction(ctx context.Context, ownerID, memberI
 				}
 			}
 			mem.AllowedNodes = kept
+			mem.PermissionVersion++
 			mem.UpdatedAt = now
 			_ = e.repo.SaveMember(ctx, mem)
 		}
@@ -890,6 +896,7 @@ func (e *MemberEngine) ExecuteMemberAction(ctx context.Context, ownerID, memberI
 		// Global blacklist across ALL nodes: revoke all grants, devices, active invites, retain revoked fingerprints (A17)
 		mem.Blacklisted = true
 		mem.Status = "blacklisted"
+		mem.PermissionVersion++
 		mem.UpdatedAt = now
 		_ = e.repo.SaveMember(ctx, mem)
 
@@ -1114,6 +1121,7 @@ func (e *MemberEngine) UpdateMemberQuota(ctx context.Context, ownerID, memberID 
 		mem.DeviceLimit = deviceLimit
 	}
 	mem.ExpiresAtUtc = expiresAt
+	mem.PermissionVersion++
 	mem.UpdatedAt = now
 	if err := e.repo.SaveMember(ctx, mem); err != nil {
 		return store.Member{}, err
@@ -1196,12 +1204,18 @@ func (e *MemberEngine) BuildAgentSync(ctx context.Context, ag store.NodeAgent) (
 	}, nil
 }
 
-// HandleAgentAck records verified convergence from a node agent and updates Revocation & PeerGrant sync states (A20).
+// HandleAgentAck records verified convergence from a node agent and updates Revocation & PeerGrant sync states (A20, C07).
 func (e *MemberEngine) HandleAgentAck(ctx context.Context, ag store.NodeAgent, req apiv1.AgentAckRequest) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	now := e.nowFunc()
+	appliedAt := now
+	if req.AppliedAtUtc != "" {
+		if parsed, err := time.Parse(time.RFC3339, req.AppliedAtUtc); err == nil {
+			appliedAt = parsed.UTC()
+		}
+	}
 	ag.LastHeartbeatAt = now
 	if req.Status == "applied" && req.ConfigRevision > ag.AppliedRevision {
 		ag.AppliedRevision = req.ConfigRevision
@@ -1209,14 +1223,40 @@ func (e *MemberEngine) HandleAgentAck(ctx context.Context, ag store.NodeAgent, r
 	ag.UpdatedAt = now
 	_ = e.repo.SaveNodeAgent(ctx, ag)
 
+	// Build map of live-readback verified peers reported by V1.2+ node-agent (C07)
+	verifiedLiveMap := make(map[string]string, len(req.VerifiedPresent))
+	for _, vp := range req.VerifiedPresent {
+		if vp.PublicKey != "" {
+			verifiedLiveMap[vp.PublicKey] = strings.TrimSpace(vp.AllowedIP)
+		}
+	}
+	hasLiveReadback := req.Status == "applied" && ag.Mode == "managed" && (req.Mode == "" || req.Mode == "managed") && len(req.VerifiedPresent) > 0
+
 	// Update grants on this node whose required revision has been converged
 	grants, _ := e.repo.ListPeerGrantsByNode(ctx, ag.OwnerID, ag.NodeKey)
 	for _, g := range grants {
 		if g.RequiredRevision <= req.ConfigRevision {
 			if req.Status == "applied" {
 				g.SyncState = "applied"
+				if g.Status == "active" {
+					if hasLiveReadback {
+						if liveIP, ok := verifiedLiveMap[g.PublicKey]; ok && liveIP == strings.TrimSpace(g.TunnelIP) {
+							g.VerifiedLive = true
+							g.AppliedRevision = req.ConfigRevision
+							if g.AppliedAtUtc.IsZero() {
+								g.AppliedAtUtc = appliedAt
+							}
+						} else {
+							g.VerifiedLive = false
+						}
+					}
+					// NOTE: Legacy agents without VerifiedPresent keep VerifiedLive=false so V1.2 web export NEVER guesses readiness!
+				} else {
+					g.VerifiedLive = false
+				}
 			} else {
 				g.SyncState = req.Status
+				g.VerifiedLive = false
 			}
 			g.UpdatedAt = now
 			_ = e.repo.SavePeerGrant(ctx, g)
@@ -1505,9 +1545,16 @@ func (e *MemberEngine) ComputeMemberSummaries(ctx context.Context, ownerID strin
 					SyncState:        g.SyncState,
 					PeriodTxBytes:    units.BytesToDecimalString(grantTx[g.GrantID]),
 					PeriodRxBytes:    units.BytesToDecimalString(grantRx[g.GrantID]),
+					VerifiedLive:     g.VerifiedLive,
+				}
+				if !g.AppliedAtUtc.IsZero() {
+					gd.AppliedAtUtc = g.AppliedAtUtc.Format(time.RFC3339)
 				}
 				if !g.LastHandshakeAt.IsZero() {
 					gd.LastHandshakeUtc = g.LastHandshakeAt.Format(time.RFC3339)
+					if g.VerifiedLive && !g.AppliedAtUtc.IsZero() && g.LastHandshakeAt.After(g.AppliedAtUtc) {
+						gd.ConnectedObserved = true
+					}
 				}
 				gDTOs = append(gDTOs, gd)
 			}

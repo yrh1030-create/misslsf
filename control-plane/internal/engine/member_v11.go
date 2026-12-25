@@ -799,6 +799,9 @@ func (e *MemberEngine) ApproveDeviceRequestV11(ctx context.Context, ownerID, req
 	if err != nil || greq.OwnerID != ownerID {
 		return apiv1.DevicePollV11Response{}, store.ErrNotFound
 	}
+	if greq.Mode == "web_clash" {
+		return apiv1.DevicePollV11Response{}, ErrUpgradeRequired
+	}
 	// Idempotent replay: repeated approve clicks NEVER duplicate the device (V1.1 §3.3 item 3)
 	if greq.Status == "approved" {
 		return e.buildDevicePollLocked(ctx, greq), nil
@@ -922,6 +925,9 @@ func (e *MemberEngine) RetryDeviceNode(ctx context.Context, ownerID, requestID, 
 	greq, err := e.repo.GetGuestRequest(ctx, requestID)
 	if err != nil || greq.OwnerID != ownerID {
 		return apiv1.DevicePollV11Response{}, store.ErrNotFound
+	}
+	if greq.Mode == "web_clash" {
+		return apiv1.DevicePollV11Response{}, ErrUpgradeRequired
 	}
 	if greq.Status != "partial_failed" && greq.Status != "approved" {
 		return apiv1.DevicePollV11Response{}, errors.New("该申请不可重试")

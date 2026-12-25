@@ -59,6 +59,7 @@ func TestFirestoreIndexesManifestCoversAllCompositeQueries(t *testing.T) {
 	hasUsageBuckets := false
 	hasNodeAgents3 := false
 	hasNodeAgents2 := false
+	hasGuestReqStatus := false
 	for _, idx := range parsed.Indexes {
 		if idx.CollectionGroup == "usage_buckets" && len(idx.Fields) == 2 &&
 			idx.Fields[0].FieldPath == "nodeKey" && idx.Fields[0].Order == "ASCENDING" &&
@@ -73,9 +74,13 @@ func TestFirestoreIndexesManifestCoversAllCompositeQueries(t *testing.T) {
 			idx.Fields[0].FieldPath == "OwnerID" && idx.Fields[1].FieldPath == "Revoked" {
 			hasNodeAgents2 = true
 		}
+		if idx.CollectionGroup == "guest_requests" && len(idx.Fields) == 2 &&
+			idx.Fields[0].FieldPath == "OwnerID" && idx.Fields[1].FieldPath == "Status" {
+			hasGuestReqStatus = true
+		}
 	}
-	if !hasUsageBuckets || !hasNodeAgents3 || !hasNodeAgents2 {
-		t.Fatalf("missing required composite indexes: usageBuckets=%v nodeAgents3=%v nodeAgents2=%v",
-			hasUsageBuckets, hasNodeAgents3, hasNodeAgents2)
+	if !hasUsageBuckets || !hasNodeAgents3 || !hasNodeAgents2 || !hasGuestReqStatus {
+		t.Fatalf("missing required composite indexes: usageBuckets=%v nodeAgents3=%v nodeAgents2=%v guestReq=%v",
+			hasUsageBuckets, hasNodeAgents3, hasNodeAgents2, hasGuestReqStatus)
 	}
 }

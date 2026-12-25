@@ -92,23 +92,31 @@ func (r *Reconciler) BootEnforceFailClosed() error {
 	return r.helper.SyncConfig(r.iface, cached.ConfigRevision, ownerList)
 }
 
+// ApplyResult reports post-apply kernel read-back verification so the control plane
+// never guesses node readiness from online heartbeats (V1.2 §4.3, C07).
+type ApplyResult struct {
+	VerifiedPresent []apiv1.AgentVerifiedPeer
+	VerifiedAbsent  []string
+}
+
 // ApplySync reconciles live WireGuard peers and persistent wg0.conf with an authoritative control-plane snapshot.
-func (r *Reconciler) ApplySync(resp apiv1.AgentSyncResponse) (verifiedAbsent []string, err error) {
+func (r *Reconciler) ApplySync(resp apiv1.AgentSyncResponse) (ApplyResult, error) {
+	var res ApplyResult
 	// 1. Persist snapshot & revocations to local SQLite FIRST before mutating runtime interface (PRD §4.4)
 	raw, _ := json.Marshal(resp)
 	if err := r.store.SetCachedState(cacheKeySyncSnapshot, string(raw)); err != nil {
-		return nil, fmt.Errorf("persist sync snapshot: %w", err)
+		return res, fmt.Errorf("persist sync snapshot: %w", err)
 	}
 
 	// Never mutate peers while in observe_only mode (PRD §4.2 item 5)
 	if resp.Mode != "managed" {
-		return nil, nil
+		return res, nil
 	}
 
 	now := r.nowFunc()
 	dump, err := r.helper.Dump(r.iface)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 
 	liveByKey := make(map[string]wghelper.PeerDump, len(dump.Peers))
@@ -144,15 +152,9 @@ func (r *Reconciler) ApplySync(resp apiv1.AgentSyncResponse) (verifiedAbsent []s
 		// Best-effort final counter read before removing peer so no bytes are lost
 		_, _ = r.store.RecordSnapshot(dump, pubKey)
 		if remErr := r.helper.RemovePeer(r.iface, pubKey); remErr != nil {
-			return verifiedAbsent, remErr
+			return res, remErr
 		}
-		verifiedAbsent = append(verifiedAbsent, pubKey)
-	}
-	// Also verify explicitly revoked keys are absent
-	for _, rk := range resp.RevokedPublicKeys {
-		if _, present := liveByKey[rk]; !present {
-			verifiedAbsent = append(verifiedAbsent, rk)
-		}
+		res.VerifiedAbsent = append(res.VerifiedAbsent, pubKey)
 	}
 
 	// 3. Add or update only missing/changed desired peers (never restart the whole tunnel!)
@@ -160,16 +162,47 @@ func (r *Reconciler) ApplySync(resp apiv1.AgentSyncResponse) (verifiedAbsent []s
 		live, exists := liveByKey[pubKey]
 		if !exists || live.AllowedIPs != dp.AllowedIP {
 			if setErr := r.helper.SetPeer(r.iface, dp.PublicKey, dp.AllowedIP); setErr != nil {
-				return verifiedAbsent, setErr
+				return res, setErr
 			}
 		}
 	}
 
 	// 4. Atomically sync persistent wg0.conf so reboot/wg-quick never resurrects revoked peers
 	if syncErr := r.helper.SyncConfig(r.iface, resp.ConfigRevision, activeConfs); syncErr != nil {
-		return verifiedAbsent, syncErr
+		return res, syncErr
 	}
-	return verifiedAbsent, nil
+
+	// 5. V1.2 Live Read-Back Verification (PRD §4.3, C07):
+	// Re-dump live WireGuard runtime state and confirm each active peer & revoked absence on kernel.
+	postDump, err := r.helper.Dump(r.iface)
+	if err != nil {
+		return res, fmt.Errorf("post-apply live readback dump failed: %w", err)
+	}
+	postByKey := make(map[string]wghelper.PeerDump, len(postDump.Peers))
+	for _, p := range postDump.Peers {
+		postByKey[p.PublicKey] = p
+	}
+	absentSeen := make(map[string]bool, len(res.VerifiedAbsent))
+	for _, k := range res.VerifiedAbsent {
+		absentSeen[k] = true
+	}
+	for _, rk := range resp.RevokedPublicKeys {
+		if _, stillLive := postByKey[rk]; !stillLive && !absentSeen[rk] {
+			res.VerifiedAbsent = append(res.VerifiedAbsent, rk)
+			absentSeen[rk] = true
+		}
+	}
+	for pubKey, dp := range desiredByKey {
+		live, ok := postByKey[pubKey]
+		if !ok || live.AllowedIPs != dp.AllowedIP {
+			return res, fmt.Errorf("live readback mismatch for peer %s (expected %s, live=%v)", dp.ShortFingerprint, dp.AllowedIP, ok)
+		}
+		res.VerifiedPresent = append(res.VerifiedPresent, apiv1.AgentVerifiedPeer{
+			PublicKey: pubKey,
+			AllowedIP: live.AllowedIPs,
+		})
+	}
+	return res, nil
 }
 
 // EnforceLocalExpirations disconnects expired guest peers even when disconnected from the control plane.

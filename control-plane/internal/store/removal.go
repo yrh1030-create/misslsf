@@ -130,10 +130,15 @@ func (s *RemovalState) Apply(op Removal) error {
 			if op.ExpiredOnly {
 				r.Status = "expired"
 			}
+			r.RequestVersion++
 			r.ApprovedCfgs = nil
 			r.NodeDelivery = nil
+			r.DeliveryExpiresAtUtc = time.Time{}
+			r.PollToken = ""
+			r.CancelReason = "member_removed"
 		}
 	}
+	m.PermissionVersion++
 	m.Status, m.UpdatedAt = "deleted", now
 	s.Event = AuditEvent{EventID: "ev_" + op.ID, OwnerID: op.OwnerID, TimestampUtc: now, Category: "member", Severity: "info", Action: action, Result: rev.OverallStatus, Message: message}
 	return nil

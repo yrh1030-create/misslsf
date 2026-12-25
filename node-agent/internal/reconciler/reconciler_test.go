@@ -155,8 +155,8 @@ func TestBootFailClosedPreservesOwnerBlocksGuests(t *testing.T) {
 	}
 	rec := reconciler.New("wg0", fh, st)
 
-	// Managed mode sync caches both owner & guest
-	_, err = rec.ApplySync(apiv1.AgentSyncResponse{
+	// Managed mode sync caches both owner & guest and verifies live readback
+	res, err := rec.ApplySync(apiv1.AgentSyncResponse{
 		ConfigRevision: 2,
 		Mode:           "managed",
 		InterfaceName:  "wg0",
@@ -167,6 +167,9 @@ func TestBootFailClosedPreservesOwnerBlocksGuests(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("ApplySync failed: %v", err)
+	}
+	if len(res.VerifiedPresent) != 2 {
+		t.Fatalf("expected 2 live-readback VerifiedPresent peers, got %d", len(res.VerifiedPresent))
 	}
 
 	// Simulate VM reboot before control plane sync succeeds: BootEnforceFailClosed MUST keep owner & remove guest!
@@ -179,4 +182,43 @@ func TestBootFailClosedPreservesOwnerBlocksGuests(t *testing.T) {
 	if _, hasGuest := fh.peers[guestPub]; hasGuest {
 		t.Fatalf("boot fail-closed failed to block unverified guest!")
 	}
+}
+
+func TestApplySyncRejectsFailedLiveReadback(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "agent.db")
+	st, err := collector.Open(dbPath, "ep1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_, sPub, _ := wireguard.GenerateKeypair()
+	_, guestPub, _ := wireguard.GenerateKeypair()
+	guestFP, _ := wireguard.ShortFingerprint(guestPub)
+
+	// Helper whose SetPeer silently drops the write so post-apply Dump misses the peer
+	fh := &silentDropHelper{serverPub: sPub}
+	rec := reconciler.New("wg0", fh, st)
+	_, err = rec.ApplySync(apiv1.AgentSyncResponse{
+		ConfigRevision: 3,
+		Mode:           "managed",
+		InterfaceName:  "wg0",
+		DesiredPeers: []apiv1.AgentDesiredPeer{
+			{PublicKey: guestPub, ShortFingerprint: guestFP, AllowedIP: "10.66.66.5/32"},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "readback mismatch") {
+		t.Fatalf("expected readback mismatch error when kernel peer missing, got: %v", err)
+	}
+}
+
+type silentDropHelper struct{ serverPub string }
+
+func (f *silentDropHelper) Dump(_ string) (wghelper.ServerDump, error) {
+	return wghelper.ServerDump{ServerPublicKey: f.serverPub, ListenPort: 51820}, nil
+}
+func (f *silentDropHelper) SetPeer(_, _, _ string) error                       { return nil }
+func (f *silentDropHelper) RemovePeer(_, _ string) error                       { return nil }
+func (f *silentDropHelper) SyncConfig(_ string, _ int64, _ []wghelper.ManagedPeerConf) error {
+	return nil
 }

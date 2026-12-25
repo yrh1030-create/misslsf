@@ -179,6 +179,20 @@ class ApiClient(
     suspend fun createInvite(acc: AccountProfile, body: CreateInviteRequestDto): InviteDto =
         authedPost(acc, "/api/v1/members/invites", json.encodeToString(body))
 
+    suspend fun cancelInvite(acc: AccountProfile, inviteId: String) {
+        authedPostRaw(acc, "/api/v1/members/invites/$inviteId/cancel", "{}")
+    }
+
+    suspend fun approveGuestRequestV12(acc: AccountProfile, requestId: String, body: ApproveGuestRequestV12Dto): PendingGuestRequestDto =
+        authedPost(acc, "/api/v2/guest-requests/$requestId/approve", json.encodeToString(body))
+
+    suspend fun rejectGuestRequestV12(acc: AccountProfile, requestId: String, body: RejectGuestRequestV12Dto) {
+        authedPostRaw(acc, "/api/v2/guest-requests/$requestId/reject", json.encodeToString(body))
+    }
+
+    suspend fun retryWebApplicationNode(acc: AccountProfile, requestId: String, nodeKey: String): PendingGuestRequestDto =
+        authedPost(acc, "/api/v2/guest-requests/$requestId/retry-node", json.encodeToString(RetryDeviceNodeRequestDto(nodeKey)))
+
     suspend fun createDeviceBinding(acc: AccountProfile, body: CreateDeviceBindingRequestDto): DeviceBindingResponseDto =
         authedPost(acc, "/api/v1/members/device-bindings", json.encodeToString(body))
 

@@ -1,5 +1,6 @@
 package dev.misslsf.app.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,14 +20,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.misslsf.app.core.*
 import dev.misslsf.app.ui.AppUiState
 import dev.misslsf.app.ui.design.*
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
 
 @Composable
@@ -34,9 +38,13 @@ fun MembersScreen(
     state: AppUiState,
     onRefresh: () -> Unit,
     onCreateInvite: (CreateInviteRequestDto) -> Unit,
+    onCancelInvite: (String) -> Unit,
     onCreateDeviceBinding: (CreateDeviceBindingRequestDto) -> Unit,
     onApproveGuest: (String) -> Unit,
+    onApproveWebClash: (PendingGuestRequestDto) -> Unit,
+    onRejectGuestRequest: (PendingGuestRequestDto, String) -> Unit,
     onRetryDeviceNode: (requestId: String, nodeKey: String) -> Unit,
+    onRetryWebNode: (requestId: String, nodeKey: String) -> Unit,
     onMemberAction: (memberId: String, MemberActionRequestDto) -> Unit,
     onGrantAction: (grantId: String, action: String) -> Unit,
     onRenameDevice: (deviceId: String, newLabel: String) -> Unit,
@@ -49,6 +57,7 @@ fun MembersScreen(
     onEnableWhitelist: (String) -> Unit
 ) {
     val c = IOS.colors
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val nodes = state.dashboard?.nodes.orEmpty()
     val nodeAgentMap = remember(nodes, state.unifiedHealth) {
@@ -57,12 +66,19 @@ fun MembersScreen(
         state.unifiedHealth?.nodes?.forEach { m[it.nodeKey] = it.agentStatus }
         m
     }
+    val supportsWebClash = remember(state.unifiedHealth) {
+        state.unifiedHealth?.capabilities?.contains("web_clash_v2") == true
+    }
+
     var statusFilter by remember { mutableStateOf("all") }
     var nodeFilter by remember { mutableStateOf("") }
     var sortByUsage by remember { mutableStateOf(false) }
 
     var addMenuExpanded by remember { mutableStateOf(false) }
     var showInviteDialog by remember { mutableStateOf(false) }
+    var showWebClashInviteDialog by remember { mutableStateOf(false) }
+    var webClashTargetMember by remember { mutableStateOf<MemberDto?>(null) }
+    var showUpgradeRequiredDialog by remember { mutableStateOf(false) }
     var showAddOwnerDeviceDialog by remember { mutableStateOf(false) }
     var showAddMemberDeviceDialog by remember { mutableStateOf(false) }
     var showMigrationDialog by remember { mutableStateOf(false) }
@@ -70,13 +86,18 @@ fun MembersScreen(
     var renamingDevice by remember { mutableStateOf<MemberDeviceDto?>(null) }
     var pendingConfirmAction by remember { mutableStateOf<Pair<MemberDto, MemberActionRequestDto>?>(null) }
     var pendingGrantConfirm by remember { mutableStateOf<Pair<PeerGrantDto, String>?>(null) }
+    var pendingWebApprove by remember { mutableStateOf<PendingGuestRequestDto?>(null) }
+    var pendingWebReject by remember { mutableStateOf<PendingGuestRequestDto?>(null) }
+    var pendingCancelInvite by remember { mutableStateOf<InviteDto?>(null) }
 
-    // Only refresh at the next deadline. The server decides whether registration succeeded.
+    // Only refresh at the next deadline. The server decides whether registration/delivery succeeded.
     val nextDeadline = remember(state.members, state.guestRequests, state.latestInvite) {
         (state.members.map { it.registrationDeadlineUtc } +
-            state.guestRequests.filter { it.status == "pending_approval" }.map { it.expiresAtUtc } +
+            state.guestRequests.filter { it.status == "pending_approval" }.map { it.expiresAtUtc.ifBlank { it.reviewExpiresAtUtc } } +
+            state.guestRequests.filter { it.status == "approved" && it.deliveryExpiresAtUtc.isNotBlank() }.map { it.deliveryExpiresAtUtc } +
             state.latestInvite?.expiresAtUtc.orEmpty())
             .mapNotNull { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+            .filter { it > System.currentTimeMillis() - 60_000L }
             .minOrNull()
     }
     LaunchedEffect(state.activeAccount?.connectionId, nextDeadline) {
@@ -103,6 +124,15 @@ fun MembersScreen(
             }
     }
 
+    fun openWebClashInvite(member: MemberDto?) {
+        if (supportsWebClash) {
+            webClashTargetMember = member
+            showWebClashInviteDialog = true
+        } else {
+            showUpgradeRequiredDialog = true
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -112,7 +142,7 @@ fun MembersScreen(
     ) {
         IOSLargeHeader(
             title = "成员与设备",
-            subtitle = "机主设备 · 白名单 · 单节点吊销 · 既有设备归并",
+            subtitle = "Clash 核验邀请 · 机主设备 · 单节点吊销",
             trailing = {
                 Box(
                     modifier = Modifier
@@ -147,6 +177,17 @@ fun MembersScreen(
                     }
                     DropdownMenu(expanded = addMenuExpanded, onDismissRequest = { addMenuExpanded = false }) {
                         DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text("发 Clash 邀请（免装 App）", fontWeight = FontWeight.SemiBold, color = c.green)
+                                    Text("浏览器核验 · 8 位码批准 · 导出 Mihomo 配置", style = IOSType.caption2, color = c.secondaryLabel)
+                                }
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.QrCode2, null, tint = c.green) },
+                            onClick = { addMenuExpanded = false; openWebClashInvite(null) }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
                             text = { Text("添加本人设备（笔记本 / 手机）", fontWeight = FontWeight.SemiBold, color = c.blue) },
                             leadingIcon = { Icon(Icons.Rounded.LaptopMac, null, tint = c.blue) },
                             onClick = { addMenuExpanded = false; showAddOwnerDeviceDialog = true }
@@ -162,13 +203,13 @@ fun MembersScreen(
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
-                            text = { Text("邀请其他成员") },
-                            leadingIcon = { Icon(Icons.Rounded.PersonAdd, null, tint = c.green) },
+                            text = { Text("邀请其他成员（旧版 JSON 码）") },
+                            leadingIcon = { Icon(Icons.Rounded.PersonAdd, null, tint = c.secondaryLabel) },
                             onClick = { addMenuExpanded = false; showInviteDialog = true }
                         )
                         if (state.members.any { !it.isOwner }) {
                             DropdownMenuItem(
-                                text = { Text("为已有成员添加设备") },
+                                text = { Text("为已有成员添加设备（CLI 绑定码）") },
                                 leadingIcon = { Icon(Icons.Rounded.DevicesOther, null, tint = c.orange) },
                                 onClick = { addMenuExpanded = false; showAddMemberDeviceDialog = true }
                             )
@@ -263,7 +304,7 @@ fun MembersScreen(
             )
         } else if (readOnlyNodes.isNotEmpty()) {
             IOSCalloutBanner(
-                text = "${readOnlyNodes.joinToString { it.alias.ifBlank { it.name } }} 当前处于只读认领模式（可看成员用量、暂不执行踢人）。归并认领完毕后请在右上角终端图标中启用白名单。",
+                text = "${readOnlyNodes.joinToString { it.alias.ifBlank { it.name } }} 当前处于只读认领模式（可看成员用量、暂不可踢人或自动下发 Clash 节点）。归并完毕后请在右上角终端图标中启用白名单。",
                 accent = c.blue,
                 icon = Icons.Rounded.Visibility
             )
@@ -299,38 +340,121 @@ fun MembersScreen(
             }
         }
 
-        // Latest Invite QR Card
+        // Latest Invite Card (V1.2 Web Clash vs Legacy)
         state.latestInvite?.let { inv ->
             IOSCard {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    IOSStatusPill(text = "10 分钟单次邀请已生成", color = c.green)
-                    Text("10 分钟内未提交注册申请，成员将自动移除。", style = IOSType.footnote, color = c.secondaryLabel)
-                    Spacer(Modifier.height(8.dp))
-                    Text(inv.displayName, style = IOSType.title3, color = c.label)
-                    Text(inv.inviteCode, fontFamily = FontFamily.Monospace, style = IOSType.subheadline, color = c.blue)
-                    Spacer(Modifier.height(10.dp))
-                    val qrBmp = remember(inv.qrPayload) { WireGuardLocal.renderQrBitmap(inv.qrPayload, 420) }
-                    qrBmp?.let {
-                        Surface(shape = RoundedCornerShape(14.dp), color = Color.White, shadowElevation = 1.dp) {
-                            Image(bitmap = it.asImageBitmap(), contentDescription = "邀请二维码", modifier = Modifier.padding(10.dp).size(170.dp))
+                    if (inv.mode == "web_clash") {
+                        IOSStatusPill(text = "10 分钟单次 Clash 网页邀请已生成", color = c.green)
+                        Spacer(Modifier.height(6.dp))
+                        Text(inv.displayName, style = IOSType.title3, color = c.label)
+                        Text(
+                            "仅 10 分钟内单次有效；同学打开后将在浏览器本地生成私钥并展示 8 位验证码。",
+                            style = IOSType.caption,
+                            color = c.secondaryLabel
+                        )
+                        if (inv.memberExpiresUtc.isNotBlank()) {
+                            Text("成员使用有效期至：${inv.memberExpiresUtc.take(10)}", style = IOSType.caption2, color = c.blue)
                         }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        IOSTintedButton(text = "复制邀请 JSON", icon = Icons.Rounded.ContentCopy, onClick = { clipboard.setText(AnnotatedString(inv.qrPayload)) }, modifier = Modifier.weight(1f))
-                        IOSTintedButton(text = "仅复制邀请码", onClick = { clipboard.setText(AnnotatedString(inv.inviteCode)) }, modifier = Modifier.weight(1f))
+                        Spacer(Modifier.height(10.dp))
+                        val qrTarget = inv.qrPayload.ifBlank { inv.shareUrl }
+                        val qrBmp = remember(qrTarget) { WireGuardLocal.renderQrBitmap(qrTarget, 420) }
+                        qrBmp?.let {
+                            Surface(shape = RoundedCornerShape(14.dp), color = Color.White, shadowElevation = 1.dp) {
+                                Image(bitmap = it.asImageBitmap(), contentDescription = "Clash 邀请二维码", modifier = Modifier.padding(10.dp).size(176.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        IOSPrimaryButton(
+                            text = "分享邀请给同学",
+                            icon = Icons.Rounded.Share,
+                            color = c.green,
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, inv.shareText.ifBlank { inv.shareUrl })
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "分享 Clash 邀请链接"))
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IOSTintedButton(
+                                text = "复制链接",
+                                icon = Icons.Rounded.ContentCopy,
+                                onClick = { clipboard.setText(AnnotatedString(inv.shareUrl.ifBlank { inv.qrPayload })) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            IOSTintedButton(
+                                text = "取消邀请",
+                                tint = c.red,
+                                onClick = { pendingCancelInvite = inv },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    } else {
+                        IOSStatusPill(text = "10 分钟单次邀请已生成", color = c.green)
+                        Text("10 分钟内未提交注册申请，成员将自动移除。", style = IOSType.footnote, color = c.secondaryLabel)
+                        Spacer(Modifier.height(8.dp))
+                        Text(inv.displayName, style = IOSType.title3, color = c.label)
+                        Text(inv.inviteCode, fontFamily = FontFamily.Monospace, style = IOSType.subheadline, color = c.blue)
+                        Spacer(Modifier.height(10.dp))
+                        val qrBmp = remember(inv.qrPayload) { WireGuardLocal.renderQrBitmap(inv.qrPayload, 420) }
+                        qrBmp?.let {
+                            Surface(shape = RoundedCornerShape(14.dp), color = Color.White, shadowElevation = 1.dp) {
+                                Image(bitmap = it.asImageBitmap(), contentDescription = "邀请二维码", modifier = Modifier.padding(10.dp).size(170.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IOSTintedButton(text = "复制邀请 JSON", icon = Icons.Rounded.ContentCopy, onClick = { clipboard.setText(AnnotatedString(inv.qrPayload)) }, modifier = Modifier.weight(1f))
+                            IOSTintedButton(text = "仅复制邀请码", onClick = { clipboard.setText(AnnotatedString(inv.inviteCode)) }, modifier = Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        IOSTintedButton(text = "取消邀请", tint = c.red, onClick = { pendingCancelInvite = inv }, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
         }
 
-        // Pending Guest / Owner Device Approvals
-        if (state.guestRequests.isNotEmpty()) {
+        // Pending & Active Web Clash / Legacy Device Approvals (Strictly single-request, zero batch approve!)
+        val webRequests = state.guestRequests.filter { it.mode == "web_clash" }
+        val legacyRequests = state.guestRequests.filter { it.mode != "web_clash" }
+
+        if (webRequests.isNotEmpty()) {
             IOSGroupedSection(
-                header = "待审批 / 部分重试设备申请（${state.guestRequests.size}）",
+                header = "Clash 网页申请与同步进度（${webRequests.size}）",
+                footer = "请逐条在微信/QQ 等聊天软件中与同学核对 8 位验证码完全一致后再批准；批准后等待节点实测回读确认即可导出配置。"
+            ) {
+                webRequests.forEachIndexed { idx, gr ->
+                    if (idx > 0) IOSDivider()
+                    IOSWebClashRequestItem(
+                        req = gr,
+                        onApprove = { pendingWebApprove = gr },
+                        onReject = { pendingWebReject = gr },
+                        onRetryNode = { nk -> onRetryWebNode(gr.requestId, nk) },
+                        onRevokeApprovedDevice = {
+                            val mem = state.members.firstOrNull { it.memberId == gr.memberId }
+                            if (mem != null && gr.approvedDeviceId.isNotBlank()) {
+                                pendingConfirmAction = mem to MemberActionRequestDto(
+                                    action = "kick_device",
+                                    deviceId = gr.approvedDeviceId,
+                                    confirmed = true
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        if (legacyRequests.isNotEmpty()) {
+            IOSGroupedSection(
+                header = "待审批 / 部分重试设备申请（${legacyRequests.size}）",
                 footer = "请核对电脑或新手机屏幕上的短指纹一致后再批准签发每节点独立隧道地址。"
             ) {
-                state.guestRequests.forEachIndexed { idx, gr ->
+                legacyRequests.forEachIndexed { idx, gr ->
                     if (idx > 0) IOSDivider()
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -395,12 +519,13 @@ fun MembersScreen(
                 key(mem.memberId) {
                     IOSMemberCard(
                         member = mem,
-                        awaitingApproval = state.guestRequests.any { it.memberId == mem.memberId },
+                        awaitingApproval = state.guestRequests.any { it.memberId == mem.memberId && it.status == "pending_approval" },
                         unit = state.displayUnit,
                         nodeAgentMap = nodeAgentMap,
                         onRequestAction = { req -> pendingConfirmAction = mem to req },
                         onRequestGrantAction = { g, act -> pendingGrantConfirm = g to act },
-                        onRequestRenameDevice = { dev -> renamingDevice = dev }
+                        onRequestRenameDevice = { dev -> renamingDevice = dev },
+                        onRequestWebClashInvite = { openWebClashInvite(mem) }
                     )
                 }
             }
@@ -408,6 +533,166 @@ fun MembersScreen(
     }
 
     // Dialogs
+    if (showUpgradeRequiredDialog) {
+        AlertDialog(
+            onDismissRequest = { showUpgradeRequiredDialog = false },
+            containerColor = c.alertBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("云端控制面需先更新到 V1.2", style = IOSType.headline) },
+            text = {
+                Text(
+                    "当前连接的云端服务尚未启用网页版 Clash 邀请能力（web_clash_v2）。请先在 Cloud Shell 运行升级脚本更新控制面与节点管理程序，之后刷新即可使用免装 App 的 Clash 邀请流程。",
+                    style = IOSType.footnote,
+                    color = c.secondaryLabel
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showUpgradeRequiredDialog = false; onRefresh() }) {
+                    Text("刷新检查", color = c.blue, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUpgradeRequiredDialog = false }) { Text("知道了", color = c.secondaryLabel) }
+            }
+        )
+    }
+
+    if (showWebClashInviteDialog) {
+        IOSWebClashInviteDialog(
+            presetMember = webClashTargetMember,
+            nodes = nodes,
+            nodeAgentMap = nodeAgentMap,
+            onDismiss = {
+                showWebClashInviteDialog = false
+                webClashTargetMember = null
+            },
+            onCreate = { req ->
+                showWebClashInviteDialog = false
+                webClashTargetMember = null
+                onCreateInvite(req)
+            }
+        )
+    }
+
+    pendingCancelInvite?.let { inv ->
+        AlertDialog(
+            onDismissRequest = { pendingCancelInvite = null },
+            containerColor = c.alertBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("取消此邀请？", style = IOSType.headline) },
+            text = {
+                Text(
+                    "取消后，发送给「${inv.displayName}」的邀请链接与二维码将立即作废；如需再次邀请可随时重新生成。",
+                    style = IOSType.footnote,
+                    color = c.secondaryLabel
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = inv.inviteId
+                    pendingCancelInvite = null
+                    onCancelInvite(id)
+                }) { Text("确认取消邀请", color = c.red, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { pendingCancelInvite = null }) { Text("保留", color = c.blue) } }
+        )
+    }
+
+    pendingWebApprove?.let { req ->
+        val nodeNames = req.nodes.map { it.nodeAlias.ifBlank { it.nodeKey.substringAfterLast('/') } }
+            .ifEmpty { req.nodeAliases.values.toList() }
+            .ifEmpty { req.fingerprints.keys.map { it.substringAfterLast('/') } }
+        AlertDialog(
+            onDismissRequest = { pendingWebApprove = null },
+            containerColor = c.alertBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("核对 8 位验证码后批准", style = IOSType.headline) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(color = c.blue.copy(alpha = 0.10f), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("请确认同学发来的 8 位验证码与此完全一致", style = IOSType.caption2, color = c.blue)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                req.verifyCodeDisplay.ifBlank { req.verifyCode },
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 2.sp,
+                                color = c.blue
+                            )
+                        }
+                    }
+                    Text("成员：${req.memberName.ifBlank { req.memberId }}", style = IOSType.subheadline.copy(fontWeight = FontWeight.SemiBold), color = c.label)
+                    Text("设备：${req.deviceLabel}${if (req.platform.isNotBlank()) " (${req.platform})" else ""}", style = IOSType.footnote, color = c.secondaryLabel)
+                    Text("节点：${nodeNames.joinToString("、")}", style = IOSType.footnote, color = c.secondaryLabel)
+                    if (req.quotaSummary.isNotBlank()) {
+                        Text("额度：${req.quotaSummary}", style = IOSType.footnote, color = c.secondaryLabel)
+                    }
+                    Text("批准后，系统将向托管节点下发公钥并实测回读确认，随后在 15 分钟导出窗口内允许同学导出 Clash 配置。", style = IOSType.caption, color = c.secondaryLabel)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = req
+                    pendingWebApprove = null
+                    onApproveWebClash(target)
+                }) { Text("确认一致并批准", color = c.green, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { pendingWebApprove = null }) { Text("暂不批准", color = c.secondaryLabel) } }
+        )
+    }
+
+    pendingWebReject?.let { req ->
+        var rejectReason by remember(req.requestId) { mutableStateOf("code_mismatch") }
+        AlertDialog(
+            onDismissRequest = { pendingWebReject = null },
+            containerColor = c.alertBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("拒绝并作废此申请？", style = IOSType.headline) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "拒绝后「${req.deviceLabel}」（验证码 ${req.verifyCodeDisplay.ifBlank { req.verifyCode }}）的申请与临时密钥将立即作废。不会将成员拉黑，如需重试可重新发放邀请。",
+                        style = IOSType.footnote,
+                        color = c.secondaryLabel
+                    )
+                    Surface(color = c.card, shape = RoundedCornerShape(10.dp)) {
+                        Column {
+                            listOf(
+                                "code_mismatch" to "验证码核对不一致",
+                                "wrong_person" to "非本人或误点链接",
+                                "scope_changed" to "需重新调整节点或额度"
+                            ).forEachIndexed { idx, (code, label) ->
+                                if (idx > 0) IOSDivider()
+                                IOSRow(
+                                    title = label,
+                                    onClick = { rejectReason = code },
+                                    trailing = {
+                                        Icon(
+                                            if (rejectReason == code) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                            null,
+                                            tint = if (rejectReason == code) c.red else c.tertiaryLabel
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = req
+                    val r = rejectReason
+                    pendingWebReject = null
+                    onRejectGuestRequest(target, r)
+                }) { Text("确认拒绝", color = c.red, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { pendingWebReject = null }) { Text("取消", color = c.blue) } }
+        )
+    }
+
     if (showAddOwnerDeviceDialog) {
         IOSAddDeviceBindingDialog(
             title = "添加本人设备（5 分钟绑定码）",
@@ -591,6 +876,359 @@ fun MembersScreen(
 }
 
 @Composable
+private fun IOSWebClashRequestItem(
+    req: PendingGuestRequestDto,
+    onApprove: () -> Unit,
+    onReject: () -> Unit,
+    onRetryNode: (String) -> Unit,
+    onRevokeApprovedDevice: () -> Unit
+) {
+    val c = IOS.colors
+    var showFingerprints by remember(req.requestId) { mutableStateOf(false) }
+
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "${req.memberName.ifBlank { "成员" }} · ${req.deviceLabel}",
+                    style = IOSType.headline,
+                    color = c.label
+                )
+                val meta = buildList {
+                    if (req.platform.isNotBlank()) add(req.platform)
+                    if (req.quotaSummary.isNotBlank()) add(req.quotaSummary)
+                    if (req.memberExpiresUtc.isNotBlank()) add("有效至 ${req.memberExpiresUtc.take(10)}")
+                }.joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(meta, style = IOSType.caption, color = c.secondaryLabel)
+                }
+            }
+            val pill = when {
+                req.status == "pending_approval" -> "待核验批准" to c.blue
+                req.nodes.any { it.status == "offline" || it.status == "failed" || it.status == "agent_upgrade_required" || it.status == "read_only" } -> "部分节点异常" to c.orange
+                req.nodes.any { it.status == "preparing" } -> "节点回读中" to c.indigo
+                req.nodes.isNotEmpty() && req.nodes.all { it.connectedObserved } -> "已观察到连接" to c.green
+                else -> "已生效·待连接" to c.green
+            }
+            IOSStatusPill(text = pill.first, color = pill.second)
+        }
+
+        if (req.status == "pending_approval") {
+            Surface(color = c.blue.copy(alpha = 0.09f), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(vertical = 10.dp, horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("8 位一次性核验码（请与同学口头/聊天核对）", style = IOSType.caption2, color = c.blue)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        req.verifyCodeDisplay.ifBlank { req.verifyCode },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.sp,
+                        color = c.blue
+                    )
+                }
+            }
+
+            val nodeNames = req.nodes.map { it.nodeAlias.ifBlank { it.nodeKey.substringAfterLast('/') } }
+                .ifEmpty { req.nodeAliases.values.toList() }
+            if (nodeNames.isNotEmpty()) {
+                Text("申请节点：${nodeNames.joinToString("、")}", style = IOSType.footnote, color = c.label)
+            }
+
+            Row(
+                modifier = Modifier.clickable { showFingerprints = !showFingerprints }.padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    if (showFingerprints) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = c.secondaryLabel,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(if (showFingerprints) "收起公钥指纹细节" else "查看每节点公钥短指纹", style = IOSType.caption, color = c.secondaryLabel)
+            }
+            if (showFingerprints) {
+                Surface(color = c.background, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        req.fingerprints.forEach { (nk, fp) ->
+                            val alias = req.nodeAliases[nk]?.ifBlank { nk.substringAfterLast('/') } ?: nk.substringAfterLast('/')
+                            Text("$alias · 指纹 $fp", fontFamily = FontFamily.Monospace, style = IOSType.caption2, color = c.label)
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IOSPrimaryButton(
+                    text = "核对一致并批准",
+                    color = c.green,
+                    onClick = onApprove,
+                    modifier = Modifier.weight(1.3f)
+                )
+                IOSTintedButton(
+                    text = "拒绝",
+                    tint = c.red,
+                    onClick = onReject,
+                    modifier = Modifier.weight(0.7f)
+                )
+            }
+        } else {
+            // Post-approval per-node live readiness & handshake tracking (C07, C18)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                req.nodes.forEach { nd ->
+                    val (label, tint) = when {
+                        nd.status == "ready" && nd.connectedObserved -> "已观察到连接" to c.green
+                        nd.status == "ready" -> "已生效·尚未观察到连接" to c.blue
+                        nd.status == "preparing" -> "正在同步并回读校验" to c.indigo
+                        nd.status == "agent_upgrade_required" -> "需升级节点管理程序 (V1.2)" to c.orange
+                        nd.status == "offline" -> "节点离线" to c.orange
+                        nd.status == "read_only" -> "只读模式未托管" to c.orange
+                        nd.status == "revoked" -> "已撤销" to c.red
+                        else -> "下发异常" to c.red
+                    }
+                    Surface(color = c.background, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    nd.nodeAlias.ifBlank { nd.nodeKey.substringAfterLast('/') },
+                                    style = IOSType.footnote.copy(fontWeight = FontWeight.SemiBold),
+                                    color = c.label
+                                )
+                                Text(label, style = IOSType.caption2.copy(fontWeight = FontWeight.SemiBold), color = tint)
+                            }
+                            if (nd.reason.isNotBlank()) {
+                                Text(nd.reason, style = IOSType.caption2, color = c.secondaryLabel)
+                            }
+                            if (nd.canRetry && nd.nodeKey.isNotBlank()) {
+                                Text(
+                                    "重试此节点同步",
+                                    style = IOSType.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = c.orange,
+                                    modifier = Modifier.clickable { onRetryNode(nd.nodeKey) }.padding(top = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (req.approvedDeviceId.isNotBlank()) {
+                IOSTintedButton(
+                    text = "撤销本设备（立即作废）",
+                    tint = c.red,
+                    onClick = onRevokeApprovedDevice,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IOSWebClashInviteDialog(
+    presetMember: MemberDto?,
+    nodes: List<NodeSummaryDto>,
+    nodeAgentMap: Map<String, String>,
+    onDismiss: () -> Unit,
+    onCreate: (CreateInviteRequestDto) -> Unit
+) {
+    val c = IOS.colors
+    val isExisting = presetMember != null
+    var name by remember(presetMember?.memberId) { mutableStateOf(presetMember?.displayName.orEmpty()) }
+    var quotaGB by remember(presetMember?.memberId) {
+        val existingBytes = ByteUnits.parseWireBytes(presetMember?.quotaLimitBytes.orEmpty())
+        mutableStateOf(
+            if (isExisting && existingBytes > 0L) (existingBytes / 1_000_000_000L).coerceAtLeast(1L).toString()
+            else "20"
+        )
+    }
+    var unlimited by remember(presetMember?.memberId) { mutableStateOf(presetMember?.quotaUnlimited ?: false) }
+    var quotaMode by remember(presetMember?.memberId) { mutableStateOf(presetMember?.quotaMode?.ifBlank { "auto_pause" } ?: "auto_pause") }
+    var deviceLimit by remember(presetMember?.memberId) { mutableStateOf(presetMember?.deviceLimit?.coerceIn(1, 5) ?: 2) }
+    var expireDays by remember(presetMember?.memberId) { mutableStateOf("") }
+    var supersedePrevious by remember(presetMember?.memberId) { mutableStateOf(isExisting) }
+    var showAdvanced by remember { mutableStateOf(false) }
+
+    // PRD §4.1: New guest nodes MUST start UNCHECKED (strictly forbids default all-nodes!).
+    // Existing member inherits their current allowedNodes.
+    val selected = remember(presetMember?.memberId, nodes) {
+        mutableStateMapOf<String, Boolean>().apply {
+            val allowed = presetMember?.allowedNodes?.toSet().orEmpty()
+            nodes.forEach { nd ->
+                put(nd.nodeKey, if (isExisting) allowed.contains(nd.nodeKey) else false)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.alertBackground,
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Text(
+                if (isExisting) "为「${presetMember?.displayName}」发 Clash 邀请" else "发 Clash 邀请（免装 App）",
+                style = IOSType.headline
+            )
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(color = c.card, shape = RoundedCornerShape(12.dp)) {
+                    Column {
+                        if (!isExisting) {
+                            IOSTextFieldRow(label = "同学/成员备注名", value = name, onValueChange = { name = it }, placeholder = "例如 同学小周")
+                            IOSDivider()
+                        }
+                        Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                            Text(
+                                if (isExisting) "选择本次允许的节点" else "请手动勾选要开放的节点（默认不选）",
+                                style = IOSType.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = c.secondaryLabel
+                            )
+                        }
+                        nodes.forEachIndexed { idx, nd ->
+                            if (idx > 0) IOSDivider()
+                            val chk = selected[nd.nodeKey] == true
+                            val agSt = nodeAgentMap[nd.nodeKey] ?: nd.agentStatus
+                            val (statusText, statusColor) = when {
+                                nd.state.isNotBlank() && !nd.state.equals("RUNNING", ignoreCase = true) ->
+                                    "已停机（不会自动开机）" to c.red
+                                agSt == "online" -> "托管在线 · 可立即生效" to c.green
+                                agSt == "observe_only" -> "只读模式（需先开启托管）" to c.orange
+                                agSt == "not_installed" -> "未安装管理程序" to c.orange
+                                else -> "管理程序离线 ($agSt)" to c.orange
+                            }
+                            IOSRow(
+                                title = nd.alias.ifBlank { nd.name },
+                                subtitle = statusText,
+                                onClick = { selected[nd.nodeKey] = !chk },
+                                trailing = {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor))
+                                        Icon(
+                                            if (chk) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                            null,
+                                            tint = if (chk) c.green else c.tertiaryLabel
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                        if (!isExisting) {
+                            IOSDivider()
+                            IOSRow(title = "个人不限量", trailing = { IOSSwitch(checked = unlimited, onCheckedChange = { unlimited = it }) })
+                            if (!unlimited) {
+                                IOSDivider()
+                                IOSTextFieldRow(label = "个人月额度 (GB)", value = quotaGB, onValueChange = { quotaGB = it }, placeholder = "20")
+                            }
+                        }
+                    }
+                }
+
+                // Collapsible Advanced Settings
+                Surface(color = c.card, shape = RoundedCornerShape(12.dp)) {
+                    Column {
+                        IOSRow(
+                            title = "高级选项（设备数 / 有效期 / 覆盖旧邀请）",
+                            onClick = { showAdvanced = !showAdvanced },
+                            trailing = {
+                                Icon(
+                                    if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    null,
+                                    tint = c.secondaryLabel
+                                )
+                            }
+                        )
+                        if (showAdvanced) {
+                            if (!isExisting) {
+                                IOSDivider()
+                                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("允许设备台数上限", style = IOSType.caption, color = c.secondaryLabel)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf(1, 2, 3, 5).forEach { n ->
+                                            val sel = deviceLimit == n
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(if (sel) c.blue else c.fill)
+                                                    .clickable { deviceLimit = n }
+                                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                                            ) {
+                                                Text("${n}台", style = IOSType.caption, color = if (sel) Color.White else c.label)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!unlimited) {
+                                    IOSDivider()
+                                    Box(Modifier.padding(10.dp)) {
+                                        IOSSegmentedControl(
+                                            options = listOf("auto_pause" to "超额暂停此人", "alert_only" to "仅提醒"),
+                                            selected = quotaMode,
+                                            onSelect = { quotaMode = it }
+                                        )
+                                    }
+                                }
+                                IOSDivider()
+                                IOSTextFieldRow(
+                                    label = "成员使用有效期（天，留空长期有效）",
+                                    value = expireDays,
+                                    onValueChange = { expireDays = it.filter { ch -> ch.isDigit() } },
+                                    placeholder = "例如 30"
+                                )
+                            }
+                            if (isExisting) {
+                                IOSDivider()
+                                IOSRow(
+                                    title = "覆盖该成员未使用的旧邀请",
+                                    subtitle = "开启后之前未点开的旧链接立即作废",
+                                    trailing = { IOSSwitch(checked = supersedePrevious, onCheckedChange = { supersedePrevious = it }) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    "邀请链接仅 10 分钟单次有效（独立于成员使用有效期）。同学在浏览器本地生成私钥，核对 8 位验证码并批准后方可导出 Clash 配置；超额绝不停止整台服务器。",
+                    style = IOSType.caption,
+                    color = c.secondaryLabel
+                )
+            }
+        },
+        confirmButton = {
+            val pickedNodes = nodes.map { it.nodeKey }.filter { selected[it] == true }
+            TextButton(
+                enabled = name.isNotBlank() && pickedNodes.isNotEmpty(),
+                onClick = {
+                    val bytes = if (unlimited) 0L else ByteUnits.parseQuotaBytes(quotaGB, DisplayUnit.GB).getOrDefault(20_000_000_000L)
+                    val expUtc = expireDays.toLongOrNull()?.takeIf { it > 0L }?.let { days ->
+                        Instant.now().plus(days, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS).toString()
+                    }.orEmpty()
+                    onCreate(
+                        CreateInviteRequestDto(
+                            memberId = presetMember?.memberId.orEmpty(),
+                            displayName = name.trim(),
+                            allowedNodes = pickedNodes,
+                            deviceLimit = deviceLimit,
+                            quotaUnlimited = unlimited,
+                            quotaLimitBytes = bytes.toString(),
+                            quotaDisplayUnit = "GB",
+                            quotaDirection = "server_tx",
+                            quotaMode = quotaMode,
+                            memberExpiresUtc = expUtc,
+                            inviteTtlMinutes = 10,
+                            mode = "web_clash",
+                            supersedePrevious = supersedePrevious
+                        )
+                    )
+                }
+            ) { Text("生成 Clash 邀请", color = c.green, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = c.secondaryLabel) } }
+    )
+}
+
+@Composable
 private fun IOSMemberCard(
     member: MemberDto,
     awaitingApproval: Boolean,
@@ -598,7 +1236,8 @@ private fun IOSMemberCard(
     nodeAgentMap: Map<String, String>,
     onRequestAction: (MemberActionRequestDto) -> Unit,
     onRequestGrantAction: (PeerGrantDto, String) -> Unit,
-    onRequestRenameDevice: (MemberDeviceDto) -> Unit
+    onRequestRenameDevice: (MemberDeviceDto) -> Unit,
+    onRequestWebClashInvite: () -> Unit
 ) {
     val c = IOS.colors
     var expanded by remember { mutableStateOf(member.isOwner) }
@@ -687,7 +1326,7 @@ private fun IOSMemberCard(
                         Text("${ByteUnits.formatDisplayHonest(ByteUnits.parseWireBytes(dev.periodUsedBytes), unit)} · ${dev.activityLabel}", style = IOSType.caption2, color = c.secondaryLabel)
                     }
 
-                    // Per-node grant level (V1.1 B08 + B10 read-only agent guard)
+                    // Per-node grant level (V1.1 B08 + B10 read-only agent guard + V1.2 C18 honest connection state)
                     dev.grants.forEach { g ->
                         val agStatus = nodeAgentMap[g.nodeKey] ?: "unknown"
                         val canEnforce = agStatus == "online"
@@ -706,6 +1345,16 @@ private fun IOSMemberCard(
                                         style = IOSType.caption2,
                                         color = if (g.status == "active") c.green else if (g.status == "revoked") c.red else c.orange
                                     )
+                                }
+                                if (g.status == "active") {
+                                    val liveLabel = when {
+                                        g.connectedObserved -> "已观察到连接" to c.green
+                                        g.verifiedLive -> "已生效 · 尚未观察到连接" to c.blue
+                                        else -> null
+                                    }
+                                    liveLabel?.let { (txt, tint) ->
+                                        Text(txt, style = IOSType.caption2.copy(fontWeight = FontWeight.Medium), color = tint)
+                                    }
                                 }
                                 if (g.status == "active" || g.status == "paused") {
                                     if (!canEnforce) {
@@ -747,16 +1396,29 @@ private fun IOSMemberCard(
             }
 
             if (!member.isOwner) {
-                if (member.status != "pending") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    when (member.status) {
-                        "paused" -> IOSPrimaryButton(text = "恢复访问", color = c.green, onClick = { onRequestAction(MemberActionRequestDto(action = "unpause")) }, modifier = Modifier.weight(1f))
-                        "blacklisted" -> IOSPrimaryButton(text = "解除黑名单", color = c.blue, onClick = { onRequestAction(MemberActionRequestDto(action = "unblacklist")) }, modifier = Modifier.weight(1f))
-                        else -> {
-                            IOSTintedButton(text = "暂停 1h", tint = c.orange, onClick = { onRequestAction(MemberActionRequestDto(action = "pause", pauseMinutes = 60)) }, modifier = Modifier.weight(1f))
-                            IOSTintedButton(text = "踢出成员", tint = c.red, onClick = { onRequestAction(MemberActionRequestDto(action = "kick_member")) }, modifier = Modifier.weight(1f))
-                            IOSPrimaryButton(text = "拉黑", color = c.red, onClick = { onRequestAction(MemberActionRequestDto(action = "blacklist")) }, modifier = Modifier.weight(1f))
+                if (member.status != "blacklisted") {
+                    IOSTintedButton(
+                        text = "发 Clash 邀请（为此成员添设备）",
+                        icon = Icons.Rounded.QrCode2,
+                        tint = c.green,
+                        onClick = onRequestWebClashInvite,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (member.status != "pending") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when (member.status) {
+                            "paused" -> IOSPrimaryButton(text = "恢复访问", color = c.green, onClick = { onRequestAction(MemberActionRequestDto(action = "unpause")) }, modifier = Modifier.weight(1f))
+                            "blacklisted" -> IOSPrimaryButton(text = "解除黑名单", color = c.blue, onClick = { onRequestAction(MemberActionRequestDto(action = "unblacklist")) }, modifier = Modifier.weight(1f))
+                            else -> {
+                                IOSTintedButton(text = "暂停 1h", tint = c.orange, onClick = { onRequestAction(MemberActionRequestDto(action = "pause", pauseMinutes = 60)) }, modifier = Modifier.weight(1f))
+                                IOSTintedButton(text = "踢出成员", tint = c.red, onClick = { onRequestAction(MemberActionRequestDto(action = "kick_member")) }, modifier = Modifier.weight(1f))
+                                IOSPrimaryButton(text = "拉黑", color = c.red, onClick = { onRequestAction(MemberActionRequestDto(action = "blacklist")) }, modifier = Modifier.weight(1f))
+                            }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
                 }
                 IOSTintedButton(
                     text = "删除成员", icon = Icons.Rounded.Delete, tint = c.red,
@@ -977,7 +1639,7 @@ private fun IOSInviteMemberDialog(
         onDismissRequest = onDismiss,
         containerColor = c.alertBackground,
         shape = RoundedCornerShape(16.dp),
-        title = { Text("邀请新成员（10 分钟有效）", style = IOSType.headline) },
+        title = { Text("邀请新成员（旧版 10 分钟 JSON 码）", style = IOSType.headline) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(color = c.card, shape = RoundedCornerShape(12.dp)) {

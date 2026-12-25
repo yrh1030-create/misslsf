@@ -50,6 +50,7 @@ type UnifiedHealthResponse struct {
 	CloudScheduler        HealthComponentStatus  `json:"cloudScheduler"`
 	NotificationChannel   HealthComponentStatus  `json:"notificationChannel"`
 	Nodes                 []NodeCapabilityHealth `json:"nodes"`
+	Capabilities          []string               `json:"capabilities,omitempty"`
 }
 
 // --- V1.1 Migration Inventory, Preview, Apply & Rollback (V1.1 §3.2, B01, B11) ---

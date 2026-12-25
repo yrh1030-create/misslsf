@@ -553,16 +553,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(isLoading = true, errorMessage = null) }
             runCatching {
                 val m = api.listMembers(acc).members
-                val g = api.listGuestRequests(acc).requests.filter { it.status == "pending_approval" || it.status == "partial_failed" }
+                val allReqs = api.listGuestRequests(acc).requests
+                val nowInst = Instant.now()
+                val g = allReqs.filter { req ->
+                    req.status == "pending_approval" ||
+                        req.status == "partial_failed" ||
+                        (req.mode == "web_clash" && req.status == "approved" && (
+                            req.nodes.any { it.status == "preparing" || it.status == "offline" || it.status == "failed" || it.status == "agent_upgrade_required" } ||
+                                runCatching { req.deliveryExpiresAtUtc.isNotBlank() && Instant.parse(req.deliveryExpiresAtUtc).isAfter(nowInst) }.getOrDefault(false)
+                            ))
+                }
                 _state.update { current ->
                     if (current.activeAccount?.connectionId != acc.connectionId) current
                     else current.copy(
                         members = m,
                         guestRequests = g,
                         latestInvite = current.latestInvite?.takeIf { invite ->
-                            m.any { it.memberId == invite.memberId && it.status == "pending" } &&
-                                g.none { it.memberId == invite.memberId } &&
-                                runCatching { Instant.parse(invite.expiresAtUtc).isAfter(Instant.now()) }.getOrDefault(false)
+                            m.any { it.memberId == invite.memberId && it.status != "deleted" && it.status != "blacklisted" } &&
+                                allReqs.none { it.inviteId == invite.inviteId && it.status != "cancelled" } &&
+                                runCatching { Instant.parse(invite.expiresAtUtc).isAfter(nowInst) }.getOrDefault(false)
                         },
                         latestDeviceBinding = current.latestDeviceBinding?.takeIf { binding ->
                             binding.forOwner || m.any { it.memberId == binding.memberId }
@@ -669,7 +678,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(isLoading = true, errorMessage = null) }
             runCatching {
                 val inv = api.createInvite(acc, req)
-                _state.update { it.copy(latestInvite = inv, isLoading = false, toastMessage = "已生成 10 分钟单次邀请码") }
+                val msg = if (inv.mode == "web_clash") "已生成 10 分钟单次 Clash 网页邀请，请分享给同学" else "已生成 10 分钟单次邀请码"
+                _state.update { it.copy(latestInvite = inv, isLoading = false, toastMessage = msg) }
+                loadMembersTab()
+            }.onFailure { err ->
+                _state.update { it.copy(isLoading = false, errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun cancelInvite(inviteId: String) {
+        val acc = activeRealAccountOrToast() ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isLoading = true, errorMessage = null) }
+            runCatching {
+                api.cancelInvite(acc, inviteId)
+                _state.update { it.copy(latestInvite = null, isLoading = false, toastMessage = "已取消该邀请，原链接立即作废") }
+                loadMembersTab()
+            }.onFailure { err ->
+                _state.update { it.copy(isLoading = false, errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun approveWebClashRequest(req: PendingGuestRequestDto) {
+        val acc = activeRealAccountOrToast() ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isLoading = true, errorMessage = null) }
+            runCatching {
+                api.approveGuestRequestV12(
+                    acc,
+                    req.requestId,
+                    ApproveGuestRequestV12Dto(
+                        verifiedCodeConfirmed = true,
+                        expectedRequestVersion = req.requestVersion,
+                        expectedPermissionVersion = req.permissionVersion
+                    )
+                )
+                _state.update { it.copy(isLoading = false, toastMessage = "已核对批准「${req.deviceLabel}」，等待节点回读生效后同学端将自动解锁导出") }
+                loadMembersTab()
+            }.onFailure { err ->
+                _state.update { it.copy(isLoading = false, errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun rejectGuestRequest(req: PendingGuestRequestDto, reason: String = "code_mismatch") {
+        val acc = activeRealAccountOrToast() ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isLoading = true, errorMessage = null) }
+            runCatching {
+                api.rejectGuestRequestV12(
+                    acc,
+                    req.requestId,
+                    RejectGuestRequestV12Dto(expectedRequestVersion = req.requestVersion, reason = reason)
+                )
+                _state.update { it.copy(isLoading = false, toastMessage = "已拒绝并作废该申请（成员未被拉黑）") }
+                loadMembersTab()
+            }.onFailure { err ->
+                _state.update { it.copy(isLoading = false, errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun retryWebApplicationNode(requestId: String, nodeKey: String) {
+        val acc = activeRealAccountOrToast() ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isLoading = true, errorMessage = null) }
+            runCatching {
+                api.retryWebApplicationNode(acc, requestId, nodeKey)
+                _state.update { it.copy(isLoading = false, toastMessage = "已重新触发该节点配置同步") }
                 loadMembersTab()
             }.onFailure { err ->
                 _state.update { it.copy(isLoading = false, errorMessage = err.message) }

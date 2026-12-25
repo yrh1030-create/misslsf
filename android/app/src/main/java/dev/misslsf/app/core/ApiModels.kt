@@ -336,7 +336,10 @@ data class PeerGrantDto(
     val syncState: String = "",
     val periodTxBytes: String = "0",
     val periodRxBytes: String = "0",
-    val lastHandshakeUtc: String = ""
+    val lastHandshakeUtc: String = "",
+    val appliedAtUtc: String = "",
+    val verifiedLive: Boolean = false,
+    val connectedObserved: Boolean = false
 )
 
 @Serializable
@@ -395,31 +398,82 @@ data class CreateInviteRequestDto(
     val quotaDisplayUnit: String = "GB",
     val quotaDirection: String = "server_tx",
     val quotaMode: String = "auto_pause",
-    val inviteTtlMinutes: Int = 10
+    val memberExpiresUtc: String = "",
+    val inviteTtlMinutes: Int = 10,
+    val mode: String = "",
+    val supersedePrevious: Boolean = false
 )
 
 @Serializable
 data class InviteDto(
     val inviteId: String = "",
     val inviteCode: String = "",
+    val mode: String = "",
     val endpoint: String = "",
     val memberId: String = "",
     val displayName: String = "",
     val allowedNodes: List<String> = emptyList(),
     val status: String = "",
     val expiresAtUtc: String = "",
-    val qrPayload: String = ""
+    val memberExpiresUtc: String = "",
+    val qrPayload: String = "",
+    val shareUrl: String = "",
+    val shareText: String = "",
+    val supersededCount: Int = 0
+)
+
+@Serializable
+data class WebNodeProgressDto(
+    val nodeRef: String = "",
+    val nodeKey: String = "",
+    val nodeAlias: String = "",
+    val grantId: String = "",
+    val shortFingerprint: String = "",
+    val status: String = "",
+    val reason: String = "",
+    val appliedAtUtc: String = "",
+    val lastHandshakeUtc: String = "",
+    val connectedObserved: Boolean = false,
+    val canRetry: Boolean = false
 )
 
 @Serializable
 data class PendingGuestRequestDto(
     val expiresAtUtc: String = "",
     val requestId: String = "",
+    val inviteId: String = "",
+    val mode: String = "",
     val memberId: String = "",
+    val memberName: String = "",
     val deviceLabel: String = "",
+    val platform: String = "",
+    val verifyCode: String = "",
+    val verifyCodeDisplay: String = "",
+    val requestVersion: Long = 1,
+    val permissionVersion: Long = 1,
+    val quotaSummary: String = "",
+    val memberExpiresUtc: String = "",
+    val reviewExpiresAtUtc: String = "",
+    val deliveryExpiresAtUtc: String = "",
+    val approvedDeviceId: String = "",
     val fingerprints: Map<String, String> = emptyMap(),
+    val nodeAliases: Map<String, String> = emptyMap(),
     val status: String = "",
-    val createdAt: String = ""
+    val createdAt: String = "",
+    val nodes: List<WebNodeProgressDto> = emptyList()
+)
+
+@Serializable
+data class ApproveGuestRequestV12Dto(
+    val verifiedCodeConfirmed: Boolean = true,
+    val expectedRequestVersion: Long = 0,
+    val expectedPermissionVersion: Long = 0
+)
+
+@Serializable
+data class RejectGuestRequestV12Dto(
+    val expectedRequestVersion: Long = 0,
+    val reason: String = "code_mismatch"
 )
 
 @Serializable
@@ -628,6 +682,7 @@ data class UnifiedHealthResponseDto(
     val protectionSummary: String = "",
     val apiVersion: String = "",
     val minAppVersion: String = "",
+    val capabilities: List<String> = emptyList(),
     val projectId: String = "",
     val provider: String = "",
     val serverTimeUtc: String = "",

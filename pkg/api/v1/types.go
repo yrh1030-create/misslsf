@@ -354,43 +354,53 @@ type MemberDeviceDTO struct {
 }
 
 type PeerGrantDTO struct {
-	GrantID          string `json:"grantId"`
-	NodeKey          string `json:"nodeKey"`
-	NodeAlias        string `json:"nodeAlias"`
-	PublicKey        string `json:"publicKey"`
-	ShortFingerprint string `json:"shortFingerprint"`
-	TunnelIP         string `json:"tunnelIp"`
-	Status           string `json:"status"`     // pending | active | paused | revoked | blacklisted
-	SyncState        string `json:"syncState"`  // submitted | executing | applied | partial | offline_pending | failed
-	PeriodTxBytes    string `json:"periodTxBytes"`
-	PeriodRxBytes    string `json:"periodRxBytes"`
-	LastHandshakeUtc string `json:"lastHandshakeUtc,omitempty"`
+	GrantID           string `json:"grantId"`
+	NodeKey           string `json:"nodeKey"`
+	NodeAlias         string `json:"nodeAlias"`
+	PublicKey         string `json:"publicKey"`
+	ShortFingerprint  string `json:"shortFingerprint"`
+	TunnelIP          string `json:"tunnelIp"`
+	Status            string `json:"status"`     // pending | active | paused | revoked | blacklisted
+	SyncState         string `json:"syncState"`  // submitted | executing | applied | partial | offline_pending | failed
+	PeriodTxBytes     string `json:"periodTxBytes"`
+	PeriodRxBytes     string `json:"periodRxBytes"`
+	LastHandshakeUtc  string `json:"lastHandshakeUtc,omitempty"`
+	AppliedAtUtc      string `json:"appliedAtUtc,omitempty"`
+	VerifiedLive      bool   `json:"verifiedLive,omitempty"`
+	ConnectedObserved bool   `json:"connectedObserved,omitempty"`
 }
 
 type CreateInviteRequest struct {
-	MemberID         string   `json:"memberId,omitempty"` // optional when inviting an additional device for existing member
-	DisplayName      string   `json:"displayName"`
-	AllowedNodes     []string `json:"allowedNodes"`
-	DeviceLimit      int      `json:"deviceLimit"`
-	QuotaUnlimited   bool     `json:"quotaUnlimited"`
-	QuotaLimitBytes  string   `json:"quotaLimitBytes"`
-	QuotaDisplayUnit string   `json:"quotaDisplayUnit"`
-	QuotaDirection   string   `json:"quotaDirection"`
-	QuotaMode        string   `json:"quotaMode"`
-	MemberExpiresUtc string   `json:"memberExpiresUtc,omitempty"`
-	InviteTTLMinutes int      `json:"inviteTtlMinutes,omitempty"` // default 10
+	MemberID          string   `json:"memberId,omitempty"` // optional when inviting an additional device for existing member
+	DisplayName       string   `json:"displayName"`
+	AllowedNodes      []string `json:"allowedNodes"`
+	DeviceLimit       int      `json:"deviceLimit"`
+	QuotaUnlimited    bool     `json:"quotaUnlimited"`
+	QuotaLimitBytes   string   `json:"quotaLimitBytes"`
+	QuotaDisplayUnit  string   `json:"quotaDisplayUnit"`
+	QuotaDirection    string   `json:"quotaDirection"`
+	QuotaMode         string   `json:"quotaMode"`
+	MemberExpiresUtc  string   `json:"memberExpiresUtc,omitempty"`
+	InviteTTLMinutes  int      `json:"inviteTtlMinutes,omitempty"`  // default 10
+	Mode              string   `json:"mode,omitempty"`              // "" | "legacy" | "web_clash"
+	SupersedePrevious bool     `json:"supersedePrevious,omitempty"` // revoke previous unused invite for same member
 }
 
 type InviteDTO struct {
-	InviteID     string   `json:"inviteId"`
-	InviteCode   string   `json:"inviteCode"`
-	Endpoint     string   `json:"endpoint"`
-	MemberID     string   `json:"memberId"`
-	DisplayName  string   `json:"displayName"`
-	AllowedNodes []string `json:"allowedNodes"`
-	Status       string   `json:"status"` // active | submitted | approved | revoked | expired
-	ExpiresAtUtc string   `json:"expiresAtUtc"`
-	QRPayload    string   `json:"qrPayload"`
+	InviteID         string   `json:"inviteId"`
+	InviteCode       string   `json:"inviteCode"`
+	Mode             string   `json:"mode,omitempty"` // legacy | web_clash
+	Endpoint         string   `json:"endpoint"`
+	MemberID         string   `json:"memberId"`
+	DisplayName      string   `json:"displayName"`
+	AllowedNodes     []string `json:"allowedNodes"`
+	Status           string   `json:"status"` // active | submitted | approved | revoked | expired
+	ExpiresAtUtc     string   `json:"expiresAtUtc"`
+	MemberExpiresUtc string   `json:"memberExpiresUtc,omitempty"`
+	QRPayload        string   `json:"qrPayload"`
+	ShareURL         string   `json:"shareUrl,omitempty"`  // V1.2 web_clash: https://host/invite#<ticket>
+	ShareText        string   `json:"shareText,omitempty"` // V1.2 web_clash ready-to-share message
+	SupersededCount  int      `json:"supersededCount,omitempty"`
 }
 
 type GuestSubmitKeysRequest struct {
@@ -506,12 +516,19 @@ type AgentSyncResponse struct {
 	ServerTimeUtc     string             `json:"serverTimeUtc"`
 }
 
+type AgentVerifiedPeer struct {
+	PublicKey string `json:"publicKey"`
+	AllowedIP string `json:"allowedIp"`
+}
+
 type AgentAckRequest struct {
-	ConfigRevision int64             `json:"configRevision"`
-	AppliedAtUtc   string            `json:"appliedAtUtc"`
-	VerifiedAbsent []string          `json:"verifiedAbsent,omitempty"`
-	Status         string            `json:"status"` // applied | partial | failed
-	ErrorMessage   string            `json:"errorMessage,omitempty"`
+	ConfigRevision  int64               `json:"configRevision"`
+	AppliedAtUtc    string              `json:"appliedAtUtc"`
+	Mode            string              `json:"mode,omitempty"`            // observe_only | managed
+	VerifiedPresent []AgentVerifiedPeer `json:"verifiedPresent,omitempty"` // V1.2: live wg dump read-back verified peers
+	VerifiedAbsent  []string            `json:"verifiedAbsent,omitempty"`
+	Status          string              `json:"status"` // applied | partial | failed
+	ErrorMessage    string              `json:"errorMessage,omitempty"`
 }
 
 type AgentPeerDelta struct {

@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <title>misslsf · 申请接入 Clash</title>
+  <link rel="stylesheet" href="/invite/assets/v12/style.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="brand">
+      <div class="logo-dot" aria-hidden="true"></div>
+      <div>
+        <h1>misslsf 接入向导</h1>
+        <p class="subtitle">私钥仅在本机当前页面内存生成，绝不上传云端</p>
+      </div>
+    </header>
+
+    <section id="viewLoading" class="card">
+      <div class="row-inline"><span class="spinner"></span><span>正在核验本次邀请...</span></div>
+    </section>
+
+    <section id="viewUnsupported" class="card hidden">
+      <span class="pill pill-orange">请切换浏览器</span>
+      <h2>当前浏览器暂不支持安全密钥生成</h2>
+      <p id="unsupportedDetail" class="muted"></p>
+      <div class="callout callout-info">
+        <b>邀请未被消耗，无需重新找机主：</b>请点右上角菜单，选择「在默认浏览器 / Chrome / Edge 中打开」原链接。
+      </div>
+    </section>
+
+    <section id="viewPreview" class="card hidden">
+      <span class="pill pill-blue">10 分钟单次邀请</span>
+      <h2>邀请详情</h2>
+      <p class="muted" id="previewHostLine"></p>
+      <div class="kv-list">
+        <div class="kv"><span>成员名称</span><b id="pvName"></b></div>
+        <div class="kv"><span>可用地区</span><b id="pvNodes"></b></div>
+        <div class="kv"><span>流量额度</span><b id="pvQuota"></b></div>
+        <div class="kv"><span>使用期限</span><b id="pvMemberExp"></b></div>
+        <div class="kv"><span>邀请剩余时间</span><b id="pvCountdown" class="mono"></b></div>
+      </div>
+      <div class="callout callout-warn">
+        <b>请在准备使用 Clash 的设备上操作：</b>电脑上用就请把链接发到电脑浏览器打开，手机上用就在手机浏览器打开。打开本页不会消耗邀请，点击下方按钮后才正式提交。
+      </div>
+      <div id="previewNodeNotes" class="node-list"></div>
+      <label class="field-label" for="deviceLabelInput">本台设备名称（仅用于机主识别，可改）</label>
+      <input id="deviceLabelInput" class="input" type="text" maxlength="40" autocomplete="off" />
+      <button id="btnApply" class="btn btn-primary">申请使用</button>
+      <p id="applyError" class="err hidden"></p>
+    </section>
+
+    <section id="viewVerify" class="card hidden">
+      <span class="pill pill-blue">等待机主核对批准</span>
+      <h2>请把 8 位核对码发给机主</h2>
+      <div id="verifyCodeBox" class="verify-code mono">0000 0000</div>
+      <p class="muted center">请通过熟悉的聊天窗口或当面把这 8 位核对码发给机主；切勿转发整页链接或密钥。</p>
+      <button id="btnShareCode" class="btn btn-primary">分享核对码</button>
+      <p id="shareCodeToast" class="ok center hidden"></p>
+      <div class="kv-list">
+        <div class="kv"><span>设备名称</span><b id="vfDevice"></b></div>
+        <div class="kv"><span>审批剩余时间</span><b id="vfCountdown" class="mono"></b></div>
+      </div>
+      <div class="callout callout-warn">
+        <b>等待期间请勿刷新或关闭此页面：</b>私钥仅保存在本标签页内存中，刷新或关闭后无法从云端找回，需要重新向机主申请。
+      </div>
+      <button id="btnCancelApp" class="btn btn-ghost-danger">取消本次申请</button>
+    </section>
+
+    <section id="viewSyncing" class="card hidden">
+      <span id="syncPill" class="pill pill-blue">机主已批准 · 准备中</span>
+      <h2 id="syncTitle">正在等待节点回读确认生效</h2>
+      <p id="syncHint" class="muted">页面每 3 秒自动检查，无需手动刷新；切后台时自动暂停，切回立即复查。</p>
+      <div id="syncNodeList" class="node-list"></div>
+      <div class="kv-list">
+        <div class="kv"><span>交付窗口剩余</span><b id="syncDeliveryCountdown" class="mono"></b></div>
+        <div class="kv"><span>最近检查</span><b id="syncLastCheck" class="mono"></b></div>
+      </div>
+      <div id="syncStuckHint" class="callout callout-info hidden">
+        已等待超过 30 秒，如某节点长期未就绪请联系机主在 App 中查看节点管理程序状态并点击重试（请勿重复申请）。
+      </div>
+      <div id="syncNetworkWarn" class="callout callout-warn hidden"></div>
+      <div class="actions-stack">
+        <button id="btnPrimaryDeliver" class="btn btn-primary hidden"></button>
+        <button id="btnPartialDeliver" class="btn btn-primary hidden"></button>
+        <button id="btnManualRecheck" class="btn btn-secondary hidden">重新检查</button>
+        <button id="btnFallbackToggle" class="btn btn-secondary hidden">没弹出怎么办 / 手动导入步骤</button>
+        <button id="btnTryShare" class="btn btn-secondary hidden">尝试通过系统分享交给 Clash</button>
+      </div>
+      <div id="deliverError" class="err hidden"></div>
+
+      <div id="securityNotice" class="callout callout-warn hidden">
+        <b>安全提醒：</b>导出的 YAML 文件包含您的个人私钥凭证，请勿转发给他人或上传网盘；在 Clash 内导入并确认生效后，建议清理下载目录中的副本。
+      </div>
+
+      <div id="manualGuideBox" class="guide-box hidden">
+        <h3>如何在 Clash 中本地导入（绝不覆盖您现有订阅）</h3>
+        <div id="guideSteps" class="muted"></div>
+      </div>
+    </section>
+
+    <section id="viewTerminal" class="card hidden">
+      <span id="termPill" class="pill pill-red">无法继续</span>
+      <h2 id="termTitle">邀请不可用</h2>
+      <p id="termMessage" class="muted">邀请链接可能已过期、已使用或被机主取消，请联系机主重新发放。</p>
+    </section>
+  </main>
+
+  <script type="module" src="/invite/assets/v12/app.js"></script>
+</body>
+</html>
