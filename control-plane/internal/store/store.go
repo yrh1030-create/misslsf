@@ -62,6 +62,8 @@ type Repository interface {
 	SaveMember(ctx context.Context, m Member) error
 	GetMember(ctx context.Context, ownerID, memberID string) (Member, error)
 	ListMembers(ctx context.Context, ownerID string) ([]Member, error)
+	ListPendingMembers(ctx context.Context, ownerID string) ([]Member, error)
+	RemoveMember(ctx context.Context, op Removal) (Revocation, error)
 
 	SaveMemberDevice(ctx context.Context, d MemberDevice) error
 	GetMemberDevice(ctx context.Context, ownerID, deviceID string) (MemberDevice, error)

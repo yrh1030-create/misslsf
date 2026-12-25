@@ -18,8 +18,8 @@ import (
 )
 
 var (
-	ErrBindingInvalid   = errors.New("device binding code is invalid, expired, revoked, or locked out")
-	ErrAgentReadOnly    = errors.New("node agent is currently in observe_only (read-only) mode; enable strict whitelist before enforcing kicks")
+	ErrBindingInvalid    = errors.New("device binding code is invalid, expired, revoked, or locked out")
+	ErrAgentReadOnly     = errors.New("node agent is currently in observe_only (read-only) mode; enable strict whitelist before enforcing kicks")
 	ErrNoMigrationToUndo = errors.New("no migration snapshot available to roll back")
 )
 
@@ -626,6 +626,14 @@ func (e *MemberEngine) CreateDeviceBinding(ctx context.Context, ownerID, endpoin
 		ExpiresAtUtc:     now.Add(time.Duration(ttl) * time.Minute),
 		CreatedAt:        now,
 	}
+	if deadline := mem.RegistrationDeadline(); !deadline.IsZero() {
+		if !now.Before(deadline) {
+			return apiv1.DeviceBindingResponse{}, ErrBindingInvalid
+		}
+		if deadline.Before(b.ExpiresAtUtc) {
+			b.ExpiresAtUtc = deadline
+		}
+	}
 	if err := e.repo.SaveDeviceBinding(ctx, b); err != nil {
 		return apiv1.DeviceBindingResponse{}, err
 	}
@@ -683,6 +691,9 @@ func (e *MemberEngine) SubmitDeviceBindingKeys(ctx context.Context, req apiv1.Gu
 	mem, err := e.repo.GetMember(ctx, b.OwnerID, b.MemberID)
 	if err != nil {
 		return apiv1.GuestSubmitKeysResponse{}, err
+	}
+	if deadline := mem.RegistrationDeadline(); !deadline.IsZero() && !now.Before(deadline) {
+		return apiv1.GuestSubmitKeysResponse{}, ErrBindingInvalid
 	}
 	if mem.Blacklisted {
 		return apiv1.GuestSubmitKeysResponse{}, ErrMemberBlacklisted
@@ -792,7 +803,7 @@ func (e *MemberEngine) ApproveDeviceRequestV11(ctx context.Context, ownerID, req
 	if greq.Status == "approved" {
 		return e.buildDevicePollLocked(ctx, greq), nil
 	}
-	if greq.Status != "pending_approval" && greq.Status != "partial_failed" {
+	if !greq.ReviewPending(now) && greq.Status != "partial_failed" {
 		return apiv1.DevicePollV11Response{}, fmt.Errorf("request cannot be approved in status %q", greq.Status)
 	}
 
@@ -911,6 +922,9 @@ func (e *MemberEngine) RetryDeviceNode(ctx context.Context, ownerID, requestID, 
 	greq, err := e.repo.GetGuestRequest(ctx, requestID)
 	if err != nil || greq.OwnerID != ownerID {
 		return apiv1.DevicePollV11Response{}, store.ErrNotFound
+	}
+	if greq.Status != "partial_failed" && greq.Status != "approved" {
+		return apiv1.DevicePollV11Response{}, errors.New("该申请不可重试")
 	}
 	pubKey, ok := greq.NodeKeys[nodeKey]
 	if !ok {

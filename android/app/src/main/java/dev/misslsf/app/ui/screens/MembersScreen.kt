@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import dev.misslsf.app.core.*
 import dev.misslsf.app.ui.AppUiState
 import dev.misslsf.app.ui.design.*
+import java.time.Instant
+import kotlinx.coroutines.delay
 
 @Composable
 fun MembersScreen(
@@ -68,6 +70,21 @@ fun MembersScreen(
     var renamingDevice by remember { mutableStateOf<MemberDeviceDto?>(null) }
     var pendingConfirmAction by remember { mutableStateOf<Pair<MemberDto, MemberActionRequestDto>?>(null) }
     var pendingGrantConfirm by remember { mutableStateOf<Pair<PeerGrantDto, String>?>(null) }
+
+    // Only refresh at the next deadline. The server decides whether registration succeeded.
+    val nextDeadline = remember(state.members, state.guestRequests, state.latestInvite) {
+        (state.members.map { it.registrationDeadlineUtc } +
+            state.guestRequests.filter { it.status == "pending_approval" }.map { it.expiresAtUtc } +
+            state.latestInvite?.expiresAtUtc.orEmpty())
+            .mapNotNull { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+            .minOrNull()
+    }
+    LaunchedEffect(state.activeAccount?.connectionId, nextDeadline) {
+        if (nextDeadline != null) {
+            delay((nextDeadline - System.currentTimeMillis()).coerceAtLeast(0L) + 1200L)
+            onRefresh()
+        }
+    }
 
     val filtered = remember(state.members, statusFilter, nodeFilter, sortByUsage) {
         state.members
@@ -287,6 +304,7 @@ fun MembersScreen(
             IOSCard {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                     IOSStatusPill(text = "10 分钟单次邀请已生成", color = c.green)
+                    Text("10 分钟内未提交注册申请，成员将自动移除。", style = IOSType.footnote, color = c.secondaryLabel)
                     Spacer(Modifier.height(8.dp))
                     Text(inv.displayName, style = IOSType.title3, color = c.label)
                     Text(inv.inviteCode, fontFamily = FontFamily.Monospace, style = IOSType.subheadline, color = c.blue)
@@ -374,14 +392,17 @@ fun MembersScreen(
             }
         } else {
             filtered.forEach { mem ->
-                IOSMemberCard(
-                    member = mem,
-                    unit = state.displayUnit,
-                    nodeAgentMap = nodeAgentMap,
-                    onRequestAction = { req -> pendingConfirmAction = mem to req },
-                    onRequestGrantAction = { g, act -> pendingGrantConfirm = g to act },
-                    onRequestRenameDevice = { dev -> renamingDevice = dev }
-                )
+                key(mem.memberId) {
+                    IOSMemberCard(
+                        member = mem,
+                        awaitingApproval = state.guestRequests.any { it.memberId == mem.memberId },
+                        unit = state.displayUnit,
+                        nodeAgentMap = nodeAgentMap,
+                        onRequestAction = { req -> pendingConfirmAction = mem to req },
+                        onRequestGrantAction = { g, act -> pendingGrantConfirm = g to act },
+                        onRequestRenameDevice = { dev -> renamingDevice = dev }
+                    )
+                }
             }
         }
     }
@@ -533,6 +554,7 @@ fun MembersScreen(
         val actionTitle = mapOf(
             "kick_device" to "踢出单台设备",
             "kick_member" to "踢出整个成员",
+            "delete_member" to "删除成员",
             "pause" to "暂停成员访问",
             "unpause" to "恢复成员访问",
             "blacklist" to "全局拉黑此成员",
@@ -549,6 +571,7 @@ fun MembersScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("对象：${mem.displayName} · 范围：$scopeDesc", style = IOSType.subheadline.copy(fontWeight = FontWeight.SemiBold))
                     when (req.action) {
+                        "delete_member" -> Text("将从列表移除该成员，作废邀请码、绑定码和待审批申请，并撤销所有设备授权。离线节点联网后生效。历史用量和操作记录保留。", style = IOSType.footnote, color = c.secondaryLabel)
                         "kick_device" -> Text("将立即撤销该设备旧公钥，旧配置永久作废无法自动重连；其他设备与机主不受影响。", style = IOSType.footnote, color = c.secondaryLabel)
                         "blacklist" -> Text("将撤销该成员在所有节点的全部设备与邀请，拒绝再绑定；解除黑名单后旧密钥也不会复活。", style = IOSType.footnote, color = c.secondaryLabel)
                         "report_lost_owner_device" -> Text("请先确认您有另一台本人设备正常在线（或已签发新密钥），避免误锁自己。", style = IOSType.footnote, color = c.orange)
@@ -560,7 +583,7 @@ fun MembersScreen(
                 TextButton(onClick = {
                     val m = mem; val r = req; pendingConfirmAction = null
                     onMemberAction(m.memberId, r)
-                }) { Text("确认执行", color = c.red, fontWeight = FontWeight.Bold) }
+                }) { Text(if (req.action == "delete_member") "确认删除" else "确认执行", color = c.red, fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { pendingConfirmAction = null }) { Text("取消", color = c.blue) } }
         )
@@ -570,6 +593,7 @@ fun MembersScreen(
 @Composable
 private fun IOSMemberCard(
     member: MemberDto,
+    awaitingApproval: Boolean,
     unit: DisplayUnit,
     nodeAgentMap: Map<String, String>,
     onRequestAction: (MemberActionRequestDto) -> Unit,
@@ -586,6 +610,9 @@ private fun IOSMemberCard(
         else -> c.orange
     }
     val statusLabel = when (member.status) {
+        "pending" -> if (awaitingApproval) "待审批" else "待注册"
+        "revoked" -> "已撤销"
+        "expired" -> "已过期"
         "whitelist" -> "白名单"
         "blacklisted" -> "黑名单"
         "paused" -> "已暂停"
@@ -720,7 +747,7 @@ private fun IOSMemberCard(
             }
 
             if (!member.isOwner) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (member.status != "pending") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (member.status) {
                         "paused" -> IOSPrimaryButton(text = "恢复访问", color = c.green, onClick = { onRequestAction(MemberActionRequestDto(action = "unpause")) }, modifier = Modifier.weight(1f))
                         "blacklisted" -> IOSPrimaryButton(text = "解除黑名单", color = c.blue, onClick = { onRequestAction(MemberActionRequestDto(action = "unblacklist")) }, modifier = Modifier.weight(1f))
@@ -731,6 +758,11 @@ private fun IOSMemberCard(
                         }
                     }
                 }
+                IOSTintedButton(
+                    text = "删除成员", icon = Icons.Rounded.Delete, tint = c.red,
+                    onClick = { onRequestAction(MemberActionRequestDto(action = "delete_member", confirmed = true)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }

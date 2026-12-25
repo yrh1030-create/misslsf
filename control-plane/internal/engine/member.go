@@ -19,13 +19,13 @@ import (
 )
 
 var (
-	ErrMemberBlacklisted    = errors.New("member is blacklisted and cannot be bound")
-	ErrOwnerProtected       = errors.New("owner device cannot be kicked or blacklisted via normal flow; use report_lost_owner_device")
-	ErrDuplicatePublicKey   = errors.New("WireGuard public key already belongs to another grant or revoked key")
-	ErrInviteInvalid        = errors.New("invite is invalid, expired, or revoked")
-	ErrDeviceLimitExceeded  = errors.New("member device limit exceeded")
-	ErrNodeNotAllowed       = errors.New("requested node is not permitted by invite")
-	ErrAgentNotInstalled    = errors.New("node agent is not installed on target node")
+	ErrMemberBlacklisted   = errors.New("member is blacklisted and cannot be bound")
+	ErrOwnerProtected      = errors.New("owner device cannot be kicked or blacklisted via normal flow; use report_lost_owner_device")
+	ErrDuplicatePublicKey  = errors.New("WireGuard public key already belongs to another grant or revoked key")
+	ErrInviteInvalid       = errors.New("invite is invalid, expired, or revoked")
+	ErrDeviceLimitExceeded = errors.New("member device limit exceeded")
+	ErrNodeNotAllowed      = errors.New("requested node is not permitted by invite")
+	ErrAgentNotInstalled   = errors.New("node agent is not installed on target node")
 )
 
 const (
@@ -450,6 +450,14 @@ func (e *MemberEngine) CreateInvite(ctx context.Context, ownerID, endpoint strin
 		ExpiresAtUtc:     now.Add(time.Duration(ttl) * time.Minute),
 		CreatedAt:        now,
 	}
+	if deadline := mem.RegistrationDeadline(); !deadline.IsZero() {
+		if !now.Before(deadline) {
+			return apiv1.InviteDTO{}, ErrInviteInvalid
+		}
+		if deadline.Before(inv.ExpiresAtUtc) {
+			inv.ExpiresAtUtc = deadline
+		}
+	}
 	if err := e.repo.SaveInvite(ctx, inv); err != nil {
 		return apiv1.InviteDTO{}, err
 	}
@@ -478,7 +486,7 @@ func (e *MemberEngine) SubmitGuestKeys(ctx context.Context, req apiv1.GuestSubmi
 	if err != nil {
 		return apiv1.GuestSubmitKeysResponse{}, ErrInviteInvalid
 	}
-	if inv.Status != "active" || now.After(inv.ExpiresAtUtc) {
+	if inv.Status != "active" || !now.Before(inv.ExpiresAtUtc) {
 		_ = e.repo.AppendAuditEvent(ctx, store.AuditEvent{
 			EventID:      "ev_" + auth.RandomHex(10),
 			OwnerID:      inv.OwnerID,
@@ -495,6 +503,9 @@ func (e *MemberEngine) SubmitGuestKeys(ctx context.Context, req apiv1.GuestSubmi
 	mem, err := e.repo.GetMember(ctx, inv.OwnerID, inv.MemberID)
 	if err != nil {
 		return apiv1.GuestSubmitKeysResponse{}, err
+	}
+	if deadline := mem.RegistrationDeadline(); !deadline.IsZero() && !now.Before(deadline) {
+		return apiv1.GuestSubmitKeysResponse{}, ErrInviteInvalid
 	}
 	if mem.Blacklisted {
 		_ = e.repo.AppendAuditEvent(ctx, store.AuditEvent{
@@ -609,7 +620,7 @@ func (e *MemberEngine) ApproveGuestRequest(ctx context.Context, ownerID, request
 	if err != nil || greq.OwnerID != ownerID {
 		return store.MemberDevice{}, nil, store.ErrNotFound
 	}
-	if greq.Status != "pending_approval" {
+	if !greq.ReviewPending(now) {
 		return store.MemberDevice{}, nil, errors.New("guest request already processed")
 	}
 
@@ -766,6 +777,26 @@ func (e *MemberEngine) ExecuteMemberAction(ctx context.Context, ownerID, memberI
 	// Owner device protection: normal kick/blacklist/pause/remove_whitelist blocked (PRD §4.1)
 	if mem.IsOwner && req.Action != "report_lost_owner_device" {
 		return apiv1.MemberActionResponse{}, ErrOwnerProtected
+	}
+	if req.Action == "delete_member" {
+		if len(req.NodeKeys) != 0 || req.DeviceID != "" {
+			return apiv1.MemberActionResponse{}, errors.New("删除成员需要确认全部设备和节点")
+		}
+		rev, err := e.repo.RemoveMember(ctx, store.Removal{
+			OwnerID: ownerID, MemberID: memberID, ID: auth.RandomHex(10), Actor: actor,
+			Now: now, OnlineSince: now.Add(-AgentOnlineTimeout),
+		})
+		if err != nil {
+			return apiv1.MemberActionResponse{}, err
+		}
+		impact := fmt.Sprintf("已删除成员「%s」", mem.DisplayName)
+		switch rev.OverallStatus {
+		case "offline_pending":
+			impact += "，离线节点仍可能允许连接，需待节点上线同步"
+		case "submitted":
+			impact += "，正在同步撤销设备授权"
+		}
+		return apiv1.MemberActionResponse{RevocationID: rev.RevocationID, OverallStatus: rev.OverallStatus, NodeStatuses: rev.NodeStatuses, ImpactSummary: impact}, nil
 	}
 
 	allGrants, err := e.repo.ListPeerGrants(ctx, ownerID)
@@ -1331,8 +1362,36 @@ func (e *MemberEngine) IngestAgentUsage(ctx context.Context, ag store.NodeAgent,
 	return nil
 }
 
+// CleanupRegistrations runs both on the scheduler and when the list is opened.
+func (e *MemberEngine) CleanupRegistrations(ctx context.Context, ownerID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	pending, err := e.repo.ListPendingMembers(ctx, ownerID)
+	if err != nil {
+		return err
+	}
+	now := e.nowFunc()
+	var failures []error
+	for _, m := range pending {
+		if deadline := m.RegistrationDeadline(); deadline.IsZero() || now.Before(deadline) {
+			continue
+		}
+		_, err := e.repo.RemoveMember(ctx, store.Removal{
+			OwnerID: ownerID, MemberID: m.MemberID, ID: auth.RandomHex(10),
+			Actor: "system", Now: now, ExpiredOnly: true,
+		})
+		if err != nil && !errors.Is(err, store.ErrKeepMember) && !errors.Is(err, store.ErrNotFound) {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
 // ComputeMemberSummaries builds the full Member tab view sorted by usage or status.
 func (e *MemberEngine) ComputeMemberSummaries(ctx context.Context, ownerID string) ([]apiv1.MemberDTO, error) {
+	if err := e.CleanupRegistrations(ctx, ownerID); err != nil {
+		return nil, err
+	}
 	now := e.nowFunc()
 	members, err := e.repo.ListMembers(ctx, ownerID)
 	if err != nil {
@@ -1495,6 +1554,9 @@ func (e *MemberEngine) ComputeMemberSummaries(ctx context.Context, ownerID strin
 			ActivityLabel:    activityLabelV11(memberHasOnlineAgent, memberRecentTraffic, lastHS, now),
 			MultiSourceHint:  multiHint,
 			Devices:          devDTOs,
+		}
+		if deadline := mem.RegistrationDeadline(); !deadline.IsZero() && now.Before(deadline) {
+			dto.RegistrationDeadlineUtc = deadline.Format(time.RFC3339Nano)
 		}
 		if !mem.ExpiresAtUtc.IsZero() {
 			dto.ExpiresAtUtc = mem.ExpiresAtUtc.Format(time.RFC3339)

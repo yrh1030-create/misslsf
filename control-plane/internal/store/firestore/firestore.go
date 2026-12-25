@@ -557,8 +557,17 @@ func (s *Store) ListPendingPowerActions(ctx context.Context, ownerID string) ([]
 }
 
 func (s *Store) SaveMember(ctx context.Context, m store.Member) error {
-	_, err := s.ownerSub(m.OwnerID, "members").Doc(m.MemberID).Set(ctx, m)
-	return err
+	ref := s.ownerSub(m.OwnerID, "members").Doc(m.MemberID)
+	return s.client.RunTransaction(ctx, func(_ context.Context, tx *cfirestore.Transaction) error {
+		doc, err := tx.Get(ref)
+		if err != nil && !isNotFound(err) {
+			return err
+		}
+		if err == nil && doc.Data()["Status"] == "deleted" {
+			return store.ErrNotFound
+		}
+		return tx.Set(ref, m)
+	})
 }
 
 func (s *Store) GetMember(ctx context.Context, ownerID, memberID string) (store.Member, error) {
@@ -571,11 +580,22 @@ func (s *Store) GetMember(ctx context.Context, ownerID, memberID string) (store.
 	}
 	var out store.Member
 	err = snap.DataTo(&out)
+	if out.Status == "deleted" {
+		return store.Member{}, store.ErrNotFound
+	}
 	return out, err
 }
 
 func (s *Store) ListMembers(ctx context.Context, ownerID string) ([]store.Member, error) {
-	it := s.ownerSub(ownerID, "members").Documents(ctx)
+	return listMembers(s.ownerSub(ownerID, "members").Documents(ctx))
+}
+
+func (s *Store) ListPendingMembers(ctx context.Context, ownerID string) ([]store.Member, error) {
+	return listMembers(s.ownerSub(ownerID, "members").Where("Status", "==", "pending").Documents(ctx))
+}
+
+func listMembers(it *cfirestore.DocumentIterator) ([]store.Member, error) {
+	defer it.Stop()
 	var out []store.Member
 	for {
 		snap, err := it.Next()
@@ -586,7 +606,10 @@ func (s *Store) ListMembers(ctx context.Context, ownerID string) ([]store.Member
 			return nil, err
 		}
 		var m store.Member
-		if err := snap.DataTo(&m); err == nil {
+		if err := snap.DataTo(&m); err != nil {
+			return nil, err
+		}
+		if m.Status != "deleted" {
 			out = append(out, m)
 		}
 	}

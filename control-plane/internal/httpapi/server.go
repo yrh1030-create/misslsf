@@ -863,7 +863,16 @@ func (s *Server) handleCreateInvite(w http.ResponseWriter, r *http.Request, clai
 }
 
 func (s *Server) handleListGuestRequests(w http.ResponseWriter, r *http.Request, claims auth.DeviceClaims) {
-	list, _ := s.repo.ListGuestRequests(r.Context(), claims.OwnerID)
+	list, err := s.repo.ListGuestRequests(r.Context(), claims.OwnerID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "REQUESTS_FAILED", err.Error())
+		return
+	}
+	for i := range list {
+		if list[i].Status == "pending_approval" && !list[i].ReviewPending(s.nowFunc()) {
+			list[i].Status = "expired"
+		}
+	}
 	if list == nil {
 		list = make([]store.PendingGuestRequest, 0)
 	}
@@ -1277,6 +1286,9 @@ func (s *Server) handleCronTick(w http.ResponseWriter, r *http.Request) {
 	for _, acc := range accounts {
 		_ = s.sampling.PollAccount(r.Context(), acc.OwnerID)
 		_ = s.policies.EvaluateAccount(r.Context(), acc.OwnerID)
+		if err := s.members.CleanupRegistrations(r.Context(), acc.OwnerID); err != nil {
+			log.Printf("registration cleanup failed: %v", err)
+		}
 		processed++
 	}
 	// Daily retention cleanup once per day at 03:00 UTC

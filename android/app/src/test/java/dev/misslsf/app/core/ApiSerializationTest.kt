@@ -1,6 +1,7 @@
 package dev.misslsf.app.core
 
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -18,6 +19,18 @@ class ApiSerializationTest {
         coerceInputValues = true
         explicitNulls = false
         isLenient = true
+    }
+
+    @Test
+    fun registrationDeadlinesAndConfirmedDeletion() {
+        val members = json.decodeFromString<MembersListResponseDto>(
+            """{"members":[{"memberId":"old"},{"memberId":"new","registrationDeadlineUtc":"2026-12-25T09:10:00Z"}]}"""
+        ).members
+        assertEquals("", members.first().registrationDeadlineUtc)
+        assertEquals("2026-12-25T09:10:00Z", members.last().registrationDeadlineUtc)
+        val request = json.encodeToString(MemberActionRequestDto(action = "delete_member", confirmed = true))
+        assertTrue(request.contains("\"delete_member\""))
+        assertTrue(request.contains("\"confirmed\":true"))
     }
 
     @Test

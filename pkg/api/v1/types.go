@@ -315,6 +315,7 @@ type DashboardResponse struct {
 // --- Members & Node Agents ---
 
 type MemberDTO struct {
+	RegistrationDeadlineUtc string `json:"registrationDeadlineUtc,omitempty"`
 	MemberID           string            `json:"memberId"`
 	DisplayName        string            `json:"displayName"`
 	IsOwner            bool              `json:"isOwner"`
@@ -430,7 +431,7 @@ type NonSecretPeerConfig struct {
 }
 
 type MemberActionRequest struct {
-	Action         string   `json:"action"` // approve | kick_device | kick_member | pause | unpause | blacklist | unblacklist | remove_whitelist | report_lost_owner_device
+	Action         string   `json:"action"` // approve | kick_device | kick_member | delete_member | pause | unpause | blacklist | unblacklist | remove_whitelist | report_lost_owner_device
 	DeviceID       string   `json:"deviceId,omitempty"`
 	NodeKeys       []string `json:"nodeKeys,omitempty"`
 	PauseMinutes   int      `json:"pauseMinutes,omitempty"`

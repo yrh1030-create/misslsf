@@ -1,5 +1,6 @@
 package dev.misslsf.app.core
 
+import dev.misslsf.app.BuildConfig
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -29,7 +30,7 @@ data class PairDeviceRequestDto(
     val deviceName: String,
     val devicePublicKey: String,
     val platform: String = "android",
-    val appVersion: String = "1.1.0"
+    val appVersion: String = BuildConfig.VERSION_NAME
 )
 
 @Serializable
@@ -356,6 +357,7 @@ data class MemberDeviceDto(
 
 @Serializable
 data class MemberDto(
+    val registrationDeadlineUtc: String = "",
     val memberId: String = "",
     val displayName: String = "",
     val isOwner: Boolean = false,
@@ -411,6 +413,7 @@ data class InviteDto(
 
 @Serializable
 data class PendingGuestRequestDto(
+    val expiresAtUtc: String = "",
     val requestId: String = "",
     val memberId: String = "",
     val deviceLabel: String = "",

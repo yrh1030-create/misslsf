@@ -431,6 +431,9 @@ func (s *Store) ListPendingPowerActions(_ context.Context, ownerID string) ([]st
 func (s *Store) SaveMember(_ context.Context, m store.Member) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.members[key2(m.OwnerID, m.MemberID)].Status == "deleted" {
+		return store.ErrNotFound
+	}
 	s.members[key2(m.OwnerID, m.MemberID)] = m
 	return nil
 }
@@ -439,7 +442,7 @@ func (s *Store) GetMember(_ context.Context, ownerID, memberID string) (store.Me
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	m, ok := s.members[key2(ownerID, memberID)]
-	if !ok {
+	if !ok || m.Status == "deleted" {
 		return store.Member{}, store.ErrNotFound
 	}
 	return m, nil
@@ -450,7 +453,7 @@ func (s *Store) ListMembers(_ context.Context, ownerID string) ([]store.Member, 
 	defer s.mu.RUnlock()
 	var out []store.Member
 	for _, m := range s.members {
-		if m.OwnerID == ownerID {
+		if m.OwnerID == ownerID && m.Status != "deleted" {
 			out = append(out, m)
 		}
 	}

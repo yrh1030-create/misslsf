@@ -45,8 +45,13 @@ Set-Location D:\misslsf\android
 & D:\DevTools\gradle-8.9\bin\gradle.bat --no-daemon testDebugUnitTest assembleDebug assembleRelease
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Copy-Item -Force D:\misslsf\android\app\build\outputs\apk\debug\app-debug.apk D:\misslsf\dist\misslsf-v1.0.0-debug.apk
-if (Test-Path D:\misslsf\android\app\build\outputs\apk\release\app-release.apk) {
-    Copy-Item -Force D:\misslsf\android\app\build\outputs\apk\release\app-release.apk D:\misslsf\dist\misslsf-v1.0.0-release.apk
+foreach ($variant in 'debug', 'release') {
+    $dir = Join-Path $PWD "app\build\outputs\apk\$variant"
+    $metadata = Get-Content (Join-Path $dir 'output-metadata.json') -Raw | ConvertFrom-Json
+    $version = $metadata.elements[0].versionName
+    $apk = Join-Path $dir "app-$variant.apk"
+    if ($version -and (Test-Path -LiteralPath $apk)) {
+        Copy-Item -Force -LiteralPath $apk -Destination "D:\misslsf\dist\misslsf-v$version-$variant.apk"
+    }
 }
 Write-Host '=== ALL BUILDS AND TESTS SUCCEEDED ==='

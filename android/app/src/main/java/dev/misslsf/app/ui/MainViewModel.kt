@@ -554,14 +554,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val m = api.listMembers(acc).members
                 val g = api.listGuestRequests(acc).requests.filter { it.status == "pending_approval" || it.status == "partial_failed" }
+                _state.update { current ->
+                    if (current.activeAccount?.connectionId != acc.connectionId) current
+                    else current.copy(
+                        members = m,
+                        guestRequests = g,
+                        latestInvite = current.latestInvite?.takeIf { invite ->
+                            m.any { it.memberId == invite.memberId && it.status == "pending" } &&
+                                g.none { it.memberId == invite.memberId } &&
+                                runCatching { Instant.parse(invite.expiresAtUtc).isAfter(Instant.now()) }.getOrDefault(false)
+                        },
+                        latestDeviceBinding = current.latestDeviceBinding?.takeIf { binding ->
+                            binding.forOwner || m.any { it.memberId == binding.memberId }
+                        }
+                    )
+                }
                 val o = api.listObservedPeers(acc).observedPeers.filter { !it.claimed }
                 val inv = runCatching { api.getMigrationInventory(acc) }.getOrNull()
                 val uh = runCatching { api.getUnifiedHealth(acc) }.getOrNull()
                 val dash = runCatching { api.getDashboard(acc, TimeZone.getDefault().id) }.getOrNull()
                 _state.update {
-                    it.copy(
-                        members = m,
-                        guestRequests = g,
+                    if (it.activeAccount?.connectionId != acc.connectionId) it else it.copy(
                         observedPeers = o,
                         migrationInventory = inv ?: it.migrationInventory,
                         unifiedHealth = uh ?: it.unifiedHealth,
@@ -708,8 +721,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true, errorMessage = null) }
             runCatching {
-                val res = api.executeMemberAction(acc, memberId, req)
-                _state.update { it.copy(isLoading = false, toastMessage = res.impactSummary) }
+                val res = try {
+                    api.executeMemberAction(acc, memberId, req)
+                } catch (err: ApiException) {
+                    if (req.action == "delete_member" && err.message?.contains("unsupported member action") == true) {
+                        error("云端版本暂不支持删除成员，请先更新云端服务。")
+                    }
+                    throw err
+                }
+                _state.update { current ->
+                    if (current.activeAccount?.connectionId != acc.connectionId) current
+                    else if (req.action == "delete_member") current.copy(
+                        members = current.members.filterNot { it.memberId == memberId },
+                        guestRequests = current.guestRequests.filterNot { it.memberId == memberId },
+                        latestInvite = current.latestInvite?.takeUnless { it.memberId == memberId },
+                        latestDeviceBinding = current.latestDeviceBinding?.takeUnless { it.memberId == memberId },
+                        isLoading = false, toastMessage = res.impactSummary
+                    ) else current.copy(isLoading = false, toastMessage = res.impactSummary)
+                }
                 loadMembersTab()
             }.onFailure { err ->
                 _state.update { it.copy(isLoading = false, errorMessage = err.message) }

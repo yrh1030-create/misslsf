@@ -217,7 +217,7 @@ type Member struct {
 	DisplayName        string    `json:"displayName"`
 	Anonymized         bool      `json:"anonymized"`
 	IsOwner            bool      `json:"isOwner"`
-	Status             string    `json:"status"` // whitelist | pending | paused | quota_locked | expired | blacklisted | revoked
+	Status             string    `json:"status"` // whitelist | pending | paused | quota_locked | expired | blacklisted | revoked | deleted
 	AllowedNodes       []string  `json:"allowedNodes"`
 	DeviceLimit        int       `json:"deviceLimit"`
 	QuotaUnlimited     bool      `json:"quotaUnlimited"`
