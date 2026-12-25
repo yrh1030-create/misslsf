@@ -1,0 +1,7 @@
+title: "misslsf Per-Instance Power Controller"
+description: "Minimal start/stop permission intended ONLY for per-instance IAM bindings on user-selected VMs (never project-wide)."
+stage: "GA"
+includedPermissions:
+  - compute.instances.get
+  - compute.instances.start
+  - compute.instances.stop

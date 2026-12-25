@@ -1,0 +1,51 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "usage_buckets",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "nodeKey",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "bucketHour",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "node_agents",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "OwnerID",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "NodeKey",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "Revoked",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "node_agents",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "OwnerID",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "Revoked",
+          "order": "ASCENDING"
+        }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

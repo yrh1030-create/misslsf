@@ -1,0 +1,416 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/misslsf/misslsf/control-plane/internal/auth"
+	"github.com/misslsf/misslsf/control-plane/internal/notify"
+	"github.com/misslsf/misslsf/control-plane/internal/provider"
+	"github.com/misslsf/misslsf/control-plane/internal/store"
+	apiv1 "github.com/misslsf/misslsf/pkg/api/v1"
+	"github.com/misslsf/misslsf/pkg/period"
+	"github.com/misslsf/misslsf/pkg/units"
+)
+
+const (
+	SlidingRepollWindow       = 15 * time.Minute
+	DelayAlertThreshold       = 10 * time.Minute
+	MissingProtectThreshold   = 15 * time.Minute
+	RetentionDays             = 45
+)
+
+// SamplingEngine ingests deduplicated cloud monitoring deltas, backfills history,
+// detects missing/delayed metrics, and builds unique-node & trend aggregations.
+type SamplingEngine struct {
+	repo     store.Repository
+	provider provider.CloudProvider
+	notifier *notify.Dispatcher
+	nowFunc  func() time.Time
+}
+
+func NewSamplingEngine(repo store.Repository, prov provider.CloudProvider, notifier *notify.Dispatcher) *SamplingEngine {
+	return &SamplingEngine{
+		repo:     repo,
+		provider: prov,
+		notifier: notifier,
+		nowFunc:  func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (e *SamplingEngine) WithClock(fn func() time.Time) {
+	if fn != nil {
+		e.nowFunc = fn
+	}
+}
+
+// PollAccount refreshes instance state and queries the sliding 15-minute monitoring window.
+// Incomplete pages or provider errors NEVER fill zero samples (PRD §5.2 item 3).
+func (e *SamplingEngine) PollAccount(ctx context.Context, ownerID string) error {
+	now := e.nowFunc()
+	nodes, err := e.repo.ListNodes(ctx, ownerID)
+	if err != nil {
+		return err
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+
+	// Group nodes by project for batch monitoring queries.
+	byProject := make(map[string][]store.BoundNode)
+	for _, n := range nodes {
+		// Refresh live instance state, IP, network tier, and detect same-name rebuild (A11).
+		live, gErr := e.provider.GetInstance(ctx, n.ProjectID, n.Zone, n.Name)
+		if gErr == nil {
+			if live.InstanceID != "" && n.InstanceID != "" && live.InstanceID != n.InstanceID {
+				if !n.RebuiltMismatch {
+					n.RebuiltMismatch = true
+					_ = e.notifier.Dispatch(ctx, notify.Message{
+						OwnerID:   ownerID,
+						Category:  "security",
+						Severity:  "critical",
+						Title:     "检测到同名实例已重建，已暂停自动控制",
+						Body:      fmt.Sprintf("节点 %s (%s) 的实例数字 ID 已从 %s 变更为 %s。为避免误操作新主机，已暂停该节点控制，请重新核对并绑定。", displayAlias(n), n.Zone, n.InstanceID, live.InstanceID),
+						NodeAlias: displayAlias(n),
+						Action:    "instance_rebuilt_pause",
+						Result:    "paused",
+					})
+				}
+			} else {
+				prevState := n.State
+				n.State = live.State
+				n.NetworkTier = live.NetworkTier
+				n.IsManagedInstanceGroup = live.IsManagedInstanceGroup
+				n.PowerAuthorized = live.PowerAuthorized
+				if live.PublicIP != "" && n.PublicIP != "" && live.PublicIP != n.PublicIP {
+					n.PreviousPublicIP = n.PublicIP
+					n.PublicIP = live.PublicIP
+					n.IPChanged = true
+				} else if live.PublicIP != "" {
+					n.PublicIP = live.PublicIP
+				}
+				if prevState != "RUNNING" && n.State == "RUNNING" {
+					// Reset missing data clock when transitioning to RUNNING
+					n.MissingDataSince = time.Time{}
+				}
+			}
+			n.UpdatedAt = now
+			_ = e.repo.SaveNode(ctx, n)
+		}
+		byProject[n.ProjectID] = append(byProject[n.ProjectID], n)
+	}
+
+	windowStart := now.Add(-SlidingRepollWindow)
+	for projectID, pNodes := range byProject {
+		if err := e.queryAndStoreWindow(ctx, ownerID, projectID, pNodes, windowStart, now, true); err != nil {
+			// Do not abort other projects; missing-data tracker will surface delay cleanly.
+			_ = e.repo.AppendAuditEvent(ctx, store.AuditEvent{
+				EventID:      "ev_" + auth.RandomHex(10),
+				OwnerID:      ownerID,
+				TimestampUtc: now,
+				Category:     "alert",
+				Severity:     "warning",
+				Action:       "monitoring_poll_error",
+				Result:       "failed",
+				Message:      fmt.Sprintf("项目 %s 监控拉取失败（未补 0）：%v", projectID, err),
+			})
+		}
+	}
+	return nil
+}
+
+// BackfillCurrentMonth performs day-by-day historical backfill when binding new nodes (PRD §5.2 item 1 & 4).
+func (e *SamplingEngine) BackfillCurrentMonth(ctx context.Context, ownerID string, nodes []store.BoundNode, tz string, resetDay int) error {
+	now := e.nowFunc()
+	if tz == "" {
+		tz = period.DefaultGCPTimezone
+	}
+	if resetDay < 1 || resetDay > 28 {
+		resetDay = 1
+	}
+	win, err := period.WindowAt(period.Spec{ResetDay: resetDay, Timezone: tz}, now)
+	if err != nil {
+		return err
+	}
+
+	byProject := make(map[string][]store.BoundNode)
+	for _, n := range nodes {
+		byProject[n.ProjectID] = append(byProject[n.ProjectID], n)
+	}
+
+	for projectID, pNodes := range byProject {
+		cursor := win.StartUtc
+		for cursor.Before(now) {
+			chunkEnd := cursor.Add(24 * time.Hour)
+			if chunkEnd.After(now) {
+				chunkEnd = now
+			}
+			if err := e.queryAndStoreWindow(ctx, ownerID, projectID, pNodes, cursor, chunkEnd, false); err != nil {
+				return err
+			}
+			cursor = chunkEnd
+		}
+	}
+	return nil
+}
+
+func (e *SamplingEngine) queryAndStoreWindow(
+	ctx context.Context,
+	ownerID, projectID string,
+	pNodes []store.BoundNode,
+	startUtc, endUtc time.Time,
+	updateHealth bool,
+) error {
+	now := e.nowFunc()
+	byInstanceID := make(map[string]store.BoundNode, len(pNodes))
+	ids := make([]string, 0, len(pNodes))
+	for _, n := range pNodes {
+		if n.RebuiltMismatch {
+			continue
+		}
+		byInstanceID[n.InstanceID] = n
+		ids = append(ids, n.InstanceID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+
+	rawSamples, paginationComplete, err := e.provider.QueryNetworkBytes(ctx, projectID, ids, startUtc, endUtc)
+	if err != nil {
+		return err
+	}
+	if !paginationComplete {
+		return fmt.Errorf("incomplete monitoring pagination; skipping partial write")
+	}
+
+	toStore := make([]store.MetricSample, 0, len(rawSamples))
+	latestByNode := make(map[string]time.Time)
+	earliestByNode := make(map[string]time.Time)
+	latestRateEgress := make(map[string]float64)
+	latestRateIngress := make(map[string]float64)
+	latestEgressEnd := make(map[string]time.Time)
+	latestIngressEnd := make(map[string]time.Time)
+
+	for _, rs := range rawSamples {
+		node, ok := byInstanceID[rs.InstanceID]
+		if !ok {
+			continue
+		}
+		if rs.Bytes < 0 || !rs.IntervalEnd.After(rs.IntervalStart) {
+			continue
+		}
+		dedupKey := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%d",
+			rs.ProjectID, rs.Zone, rs.InstanceID, rs.MetricType, rs.LabelsHash,
+			rs.IntervalStart.UTC().Unix(), rs.IntervalEnd.UTC().Unix(),
+		)
+		toStore = append(toStore, store.MetricSample{
+			DedupKey:      dedupKey,
+			OwnerID:       ownerID,
+			NodeKey:       node.NodeKey,
+			MetricType:    rs.MetricType,
+			LabelsHash:    rs.LabelsHash,
+			IntervalStart: rs.IntervalStart.UTC(),
+			IntervalEnd:   rs.IntervalEnd.UTC(),
+			Bytes:         rs.Bytes,
+		})
+
+		if rs.IntervalEnd.After(latestByNode[node.NodeKey]) {
+			latestByNode[node.NodeKey] = rs.IntervalEnd.UTC()
+		}
+		if prev, ok := earliestByNode[node.NodeKey]; !ok || rs.IntervalStart.Before(prev) {
+			earliestByNode[node.NodeKey] = rs.IntervalStart.UTC()
+		}
+
+		dur := rs.IntervalEnd.Sub(rs.IntervalStart).Seconds()
+		mbps := units.ComputeRateMbps(rs.Bytes, dur)
+		if rs.MetricType == "egress" && !rs.IntervalEnd.Before(latestEgressEnd[node.NodeKey]) {
+			latestEgressEnd[node.NodeKey] = rs.IntervalEnd
+			latestRateEgress[node.NodeKey] = mbps
+		} else if rs.MetricType == "ingress" && !rs.IntervalEnd.Before(latestIngressEnd[node.NodeKey]) {
+			latestIngressEnd[node.NodeKey] = rs.IntervalEnd
+			latestRateIngress[node.NodeKey] = mbps
+		}
+	}
+
+	if _, err := e.repo.PutMetricSamples(ctx, toStore); err != nil {
+		return err
+	}
+
+	for _, n := range pNodes {
+		changed := false
+		if lt, ok := latestByNode[n.NodeKey]; ok && lt.After(n.LastSampleAt) {
+			n.LastSampleAt = lt
+			n.MissingDataSince = time.Time{}
+			changed = true
+		}
+		if et, ok := earliestByNode[n.NodeKey]; ok && (n.TrackingStartAt.IsZero() || et.Before(n.TrackingStartAt)) {
+			n.TrackingStartAt = et
+			changed = true
+		}
+		if r, ok := latestRateEgress[n.NodeKey]; ok {
+			n.CurrentEgressMbps = r
+			changed = true
+		}
+		if r, ok := latestRateIngress[n.NodeKey]; ok {
+			n.CurrentIngressMbps = r
+			changed = true
+		}
+
+		// Missing data delay tracking for RUNNING nodes (stopped nodes are allowed to have no new samples)
+		if updateHealth && n.State == "RUNNING" {
+			ref := n.LastSampleAt
+			if ref.IsZero() {
+				ref = n.CreatedAt
+			}
+			if !ref.IsZero() && now.Sub(ref) >= DelayAlertThreshold {
+				if n.MissingDataSince.IsZero() {
+					n.MissingDataSince = now
+					changed = true
+					_ = e.notifier.Dispatch(ctx, notify.Message{
+						OwnerID:   ownerID,
+						Category:  "alert",
+						Severity:  "warning",
+						Title:     "监控数据延迟超过 10 分钟",
+						Body:      fmt.Sprintf("运行中的节点 %s 已超过 10 分钟未收到新流量采样（默认不因缺数停机，请检查云端监控权限或网络）。", displayAlias(n)),
+						NodeAlias: displayAlias(n),
+						Action:    "monitoring_data_delayed",
+						Result:    "delayed",
+					})
+				}
+			}
+		}
+		if changed {
+			n.UpdatedAt = now
+			_ = e.repo.SaveNode(ctx, n)
+		}
+	}
+	return nil
+}
+
+// ComputeNodeUsageInWindow calculates exact byte sums for a single node inside a period window,
+// splitting any boundary-crossing samples with byte conservation (PRD §5.2 item 2).
+func (e *SamplingEngine) ComputeNodeUsageInWindow(
+	ctx context.Context,
+	ownerID, nodeKey string,
+	spec period.Spec,
+	targetPeriodKey string,
+) (egressBytes, ingressBytes int64, spans []period.IntervalSpan, err error) {
+	// Fetch slightly wider range so boundary-crossing samples are always included.
+	allSamples, err := e.repo.ListMetricSamples(ctx, ownerID, nodeKey, time.Time{}, time.Time{})
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	for _, sm := range allSamples {
+		allocs, sErr := period.SplitInterval(spec, sm.IntervalStart, sm.IntervalEnd, sm.Bytes)
+		if sErr != nil {
+			continue
+		}
+		for _, al := range allocs {
+			if al.Window.PeriodKey != targetPeriodKey {
+				continue
+			}
+			if sm.MetricType == "egress" {
+				egressBytes += al.Bytes
+			} else if sm.MetricType == "ingress" {
+				ingressBytes += al.Bytes
+			}
+			spans = append(spans, period.IntervalSpan{
+				StartUtc: sm.IntervalStart,
+				EndUtc:   sm.IntervalEnd,
+				Bytes:    al.Bytes,
+			})
+		}
+	}
+	return egressBytes, ingressBytes, spans, nil
+}
+
+// BuildTrends aggregates node traffic into hour, day, or month buckets with separate Mbps and GB data.
+func (e *SamplingEngine) BuildTrends(ctx context.Context, ownerID, nodeKey, granularity, timezone string) (apiv1.NodeTrendsResponse, error) {
+	now := e.nowFunc()
+	if timezone == "" {
+		timezone = period.DefaultGCPTimezone
+	}
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		loc = time.UTC
+	}
+
+	var startUtc time.Time
+	switch granularity {
+	case "hour":
+		startUtc = now.Add(-24 * time.Hour)
+	case "month":
+		startUtc = now.AddDate(0, -6, 0)
+	default:
+		granularity = "day"
+		startUtc = now.AddDate(0, 0, -30)
+	}
+
+	samples, err := e.repo.ListMetricSamples(ctx, ownerID, nodeKey, startUtc, now)
+	if err != nil {
+		return apiv1.NodeTrendsResponse{}, err
+	}
+
+	type bucketAgg struct {
+		start   time.Time
+		end     time.Time
+		egress  int64
+		ingress int64
+	}
+	buckets := make(map[string]*bucketAgg)
+	for _, sm := range samples {
+		tLocal := sm.IntervalStart.In(loc)
+		var bStart, bEnd time.Time
+		switch granularity {
+		case "hour":
+			bStart = time.Date(tLocal.Year(), tLocal.Month(), tLocal.Day(), tLocal.Hour(), 0, 0, 0, loc)
+			bEnd = bStart.Add(time.Hour)
+		case "month":
+			bStart = time.Date(tLocal.Year(), tLocal.Month(), 1, 0, 0, 0, 0, loc)
+			bEnd = bStart.AddDate(0, 1, 0)
+		default:
+			bStart = time.Date(tLocal.Year(), tLocal.Month(), tLocal.Day(), 0, 0, 0, 0, loc)
+			bEnd = bStart.AddDate(0, 0, 1)
+		}
+		k := bStart.UTC().Format(time.RFC3339)
+		agg, ok := buckets[k]
+		if !ok {
+			agg = &bucketAgg{start: bStart.UTC(), end: bEnd.UTC()}
+			buckets[k] = agg
+		}
+		if sm.MetricType == "egress" {
+			agg.egress += sm.Bytes
+		} else if sm.MetricType == "ingress" {
+			agg.ingress += sm.Bytes
+		}
+	}
+
+	points := make([]apiv1.TrendPoint, 0, len(buckets))
+	for _, agg := range buckets {
+		durSec := agg.end.Sub(agg.start).Seconds()
+		points = append(points, apiv1.TrendPoint{
+			BucketStartUtc: agg.start.Format(time.RFC3339),
+			BucketEndUtc:   agg.end.Format(time.RFC3339),
+			EgressBytes:    units.BytesToDecimalString(agg.egress),
+			IngressBytes:   units.BytesToDecimalString(agg.ingress),
+			EgressMbps:     units.ComputeRateMbps(agg.egress, durSec),
+			IngressMbps:    units.ComputeRateMbps(agg.ingress, durSec),
+		})
+	}
+	sort.Slice(points, func(i, j int) bool { return points[i].BucketStartUtc < points[j].BucketStartUtc })
+
+	return apiv1.NodeTrendsResponse{
+		NodeKey:     nodeKey,
+		Granularity: granularity,
+		Points:      points,
+	}, nil
+}
+
+func displayAlias(n store.BoundNode) string {
+	if n.Alias != "" {
+		return n.Alias
+	}
+	return n.Name
+}

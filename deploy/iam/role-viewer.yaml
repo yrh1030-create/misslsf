@@ -1,0 +1,9 @@
+title: "misslsf Read-Only Monitoring Viewer"
+description: "Minimal read-only discovery, operation status, and Cloud Monitoring metrics role for misslsf control plane."
+stage: "GA"
+includedPermissions:
+  - compute.instances.list
+  - compute.instances.get
+  - compute.zones.list
+  - compute.zoneOperations.get
+  - monitoring.timeSeries.list
