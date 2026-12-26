@@ -8,16 +8,19 @@ import (
 
 // Account represents an isolated owner tenancy inside a self-hosted control plane.
 type Account struct {
-	OwnerID         string    `json:"ownerId"`
-	ConnectionID    string    `json:"connectionId"`
-	Provider        string    `json:"provider"` // "gcp"
-	ProjectID       string    `json:"projectId"`
-	ControlEndpoint string    `json:"controlEndpoint"`
-	LastCloudTickAt time.Time `json:"lastCloudTickAt"`
-	LastTickError   string    `json:"lastTickError,omitempty"`
-	WebClashMode    string    `json:"webClashMode,omitempty"` // "" (inherit server default) | "enabled" | "disabled"
-	CreatedAt       time.Time `json:"createdAt"`
-	UpdatedAt       time.Time `json:"updatedAt"`
+	OwnerID             string    `json:"ownerId"`
+	ConnectionID        string    `json:"connectionId"`
+	Provider            string    `json:"provider"` // "gcp"
+	ProjectID           string    `json:"projectId"`
+	ControlEndpoint     string    `json:"controlEndpoint"`
+	LastCloudTickAt     time.Time `json:"lastCloudTickAt"`
+	LastTickAttemptAt   time.Time `json:"lastTickAttemptAt,omitempty"`
+	LastTickSuccessAt   time.Time `json:"lastTickSuccessAt,omitempty"`
+	LastTickError       string    `json:"lastTickError,omitempty"`
+	LastTickFailedSteps []string  `json:"lastTickFailedSteps,omitempty"`
+	WebClashMode        string    `json:"webClashMode,omitempty"` // "" (inherit server default) | "enabled" | "disabled"
+	CreatedAt           time.Time `json:"createdAt"`
+	UpdatedAt           time.Time `json:"updatedAt"`
 }
 
 // PairingSession is a one-time 5-minute pairing token for onboarding an Android device.

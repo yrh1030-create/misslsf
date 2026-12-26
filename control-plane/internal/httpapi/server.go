@@ -261,16 +261,53 @@ func (s *Server) withSchedulerAuth(next http.HandlerFunc) http.HandlerFunc {
 
 // --- Handlers ---
 
+// evaluateTickProtection computes scheduler health strictly from the latest full tick success
+// and latest tick error. Never returns "healthy" when a failed tick has not yet recovered.
+func evaluateTickProtection(acc store.Account, now time.Time) (status string, lastSuccess time.Time, reason string) {
+	lastSuccess = acc.LastTickSuccessAt
+	if lastSuccess.IsZero() {
+		lastSuccess = acc.LastCloudTickAt
+	}
+	if strings.TrimSpace(acc.LastTickError) != "" {
+		return "failed", lastSuccess, acc.LastTickError
+	}
+	if lastSuccess.IsZero() {
+		return "unknown", time.Time{}, "尚未收到每分钟巡检完整成功记录"
+	}
+	if now.Sub(lastSuccess) > 5*time.Minute {
+		return "unknown", lastSuccess, "超过 5 分钟未收到每分钟巡检完整成功心跳"
+	}
+	return "healthy", lastSuccess, ""
+}
+
+func (s *Server) recordAccountTickOutcome(ctx context.Context, ownerID string, now time.Time, failedSteps, errs []string) error {
+	acc, err := s.repo.GetAccount(ctx, ownerID)
+	if err != nil {
+		return err
+	}
+	acc.LastTickAttemptAt = now
+	acc.UpdatedAt = now
+	if len(failedSteps) == 0 && len(errs) == 0 {
+		acc.LastTickSuccessAt = now
+		acc.LastCloudTickAt = now
+		acc.LastTickError = ""
+		acc.LastTickFailedSteps = nil
+	} else {
+		acc.LastTickError = strings.Join(errs, "; ")
+		acc.LastTickFailedSteps = append([]string(nil), failedSteps...)
+	}
+	return s.repo.UpsertAccount(ctx, acc)
+}
+
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	now := s.nowFunc()
 	status := "unknown"
 	var lastTick string
-	if acc, err := s.repo.GetAccount(r.Context(), s.defaultOwnerID); err == nil && !acc.LastCloudTickAt.IsZero() {
-		lastTick = acc.LastCloudTickAt.Format(time.RFC3339)
-		if now.Sub(acc.LastCloudTickAt) <= 5*time.Minute {
-			status = "healthy"
-		} else {
-			status = "unknown" // PRD §6.3: > 5 minutes without heartbeat -> 保护状态未知
+	if acc, err := s.repo.GetAccount(r.Context(), s.defaultOwnerID); err == nil {
+		prot, lastSuccess, _ := evaluateTickProtection(acc, now)
+		status = prot
+		if !lastSuccess.IsZero() {
+			lastTick = lastSuccess.Format(time.RFC3339)
 		}
 	}
 	var capabilities []string
@@ -630,11 +667,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, claims 
 		policyDTOs = append(policyDTOs, s.toPolicyDTO(reqCtx, claims.OwnerID, p, now))
 	}
 
-	// Protection status from cloud tick heartbeat (>5 min = unknown)
-	protStatus := "healthy"
-	if acc.LastCloudTickAt.IsZero() || now.Sub(acc.LastCloudTickAt) > 5*time.Minute {
-		protStatus = "unknown"
-	} else {
+	// Protection status strictly from last full tick success & latest tick error (v1.3.4 §6 item 5)
+	protStatus, lastTickSuccess, _ := evaluateTickProtection(acc, now)
+	if protStatus == "healthy" {
 		for _, nd := range nodeDTOs {
 			if nd.HealthStatus == "failed" {
 				protStatus = "failed"
@@ -671,8 +706,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, claims 
 	if hasPremiumOrUnknown {
 		resp.FreeTierWarningText = "检测到 Premium 或未知网络层节点，或跨项目结算范围未接入账单：不保证在标准层免费额度内。"
 	}
-	if !acc.LastCloudTickAt.IsZero() {
-		resp.LastCloudTickAtUtc = acc.LastCloudTickAt.Format(time.RFC3339)
+	if !lastTickSuccess.IsZero() {
+		resp.LastCloudTickAtUtc = lastTickSuccess.Format(time.RFC3339)
 	}
 	if !lastSample.IsZero() {
 		resp.LastCloudSampleAtUtc = lastSample.Format(time.RFC3339)
@@ -681,9 +716,35 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, claims 
 }
 
 func (s *Server) handleManualSync(w http.ResponseWriter, r *http.Request, claims auth.DeviceClaims) {
-	// Manual refresh only syncs available monitoring data; does not claim real-time bytes
-	_ = s.sampling.PollAccount(r.Context(), claims.OwnerID)
-	_ = s.policies.EvaluateAccount(r.Context(), claims.OwnerID)
+	now := s.nowFunc()
+	// Short-circuit within 30s ONLY when the latest tick had ZERO errors and completed successfully.
+	// Never skip a failed tick using LastTickAttemptAt (v1.3.4 GPT supplement #3).
+	if acc, err := s.repo.GetAccount(r.Context(), claims.OwnerID); err == nil {
+		lastSuccess := acc.LastTickSuccessAt
+		if lastSuccess.IsZero() {
+			lastSuccess = acc.LastCloudTickAt
+		}
+		if strings.TrimSpace(acc.LastTickError) == "" && !lastSuccess.IsZero() && now.Sub(lastSuccess) < 30*time.Second {
+			s.handleDashboard(w, r, claims)
+			return
+		}
+	}
+
+	var failedSteps []string
+	var syncErrors []string
+	if err := s.sampling.PollAccount(r.Context(), claims.OwnerID); err != nil {
+		failedSteps = append(failedSteps, "sampling")
+		syncErrors = append(syncErrors, fmt.Sprintf("sampling: %v", err))
+	}
+	if err := s.policies.EvaluateAccount(r.Context(), claims.OwnerID); err != nil {
+		failedSteps = append(failedSteps, "policies")
+		syncErrors = append(syncErrors, fmt.Sprintf("policies: %v", err))
+	}
+	if err := s.members.DrainQuotas(r.Context(), claims.OwnerID); err != nil {
+		failedSteps = append(failedSteps, "quotas")
+		syncErrors = append(syncErrors, fmt.Sprintf("quotas: %v", err))
+	}
+	_ = s.recordAccountTickOutcome(r.Context(), claims.OwnerID, now, failedSteps, syncErrors)
 	s.handleDashboard(w, r, claims)
 }
 
@@ -1431,6 +1492,21 @@ func (s *Server) handleRetryAction(w http.ResponseWriter, r *http.Request, claim
 	writeJSON(w, http.StatusOK, toActionDTO(updated))
 }
 
+// tickLease tracks per-account cron tick claim, lease, per-step completion, and failure state.
+// Exported field names (especially Minute) preserve Firestore backward compatibility with v1.3.3 docs.
+type tickLease struct {
+	Minute         time.Time
+	Status         string // "running" | "completed" | "failed"
+	StartedAt      time.Time
+	LeaseUntil     time.Time
+	CompletedAt    time.Time
+	CompletedSteps []string
+	FailedSteps    []string
+	LastError      string
+}
+
+const tickLeaseDuration = 55 * time.Second
+
 func (s *Server) handleCronTick(w http.ResponseWriter, r *http.Request) {
 	accounts, err := s.repo.ListAccounts(r.Context())
 	if err != nil {
@@ -1446,17 +1522,43 @@ func (s *Server) handleCronTick(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, acc := range accounts {
 		claimed := false
+		prevCompleted := make(map[string]bool)
 		err := s.repo.UsageTransaction(r.Context(), acc.OwnerID, func(tx store.UsageTx) error {
 			claimed = false
-			var prev struct{ Minute time.Time }
-			if _, err := tx.Read("maintenance", "tick", &prev); err != nil {
+			prevCompleted = make(map[string]bool)
+			var prev tickLease
+			exists, err := tx.Read("maintenance", "tick", &prev)
+			if err != nil {
 				return err
 			}
-			if !minute.After(prev.Minute) {
+			if exists && minute.Before(prev.Minute) {
 				return nil
 			}
-			prev.Minute = minute
-			tx.Put("maintenance", "tick", prev)
+			if exists && minute.Equal(prev.Minute) {
+				// Already fully completed (or legacy doc without Status) -> idempotent skip.
+				if prev.Status == "completed" || prev.Status == "" {
+					return nil
+				}
+				// Another instance is actively running this minute with a valid lease -> skip.
+				if prev.Status == "running" && now.Before(prev.LeaseUntil) {
+					return nil
+				}
+				// Previous attempt failed (or crashed/expired lease) -> allow safe same-minute retry!
+				for _, step := range prev.CompletedSteps {
+					prevCompleted[step] = true
+				}
+			}
+			next := tickLease{
+				Minute:         minute,
+				Status:         "running",
+				StartedAt:      now,
+				LeaseUntil:     now.Add(tickLeaseDuration),
+				CompletedSteps: prev.CompletedSteps,
+			}
+			if !exists || minute.After(prev.Minute) {
+				next.CompletedSteps = nil
+			}
+			tx.Put("maintenance", "tick", next)
 			claimed = true
 			return nil
 		})
@@ -1468,15 +1570,85 @@ func (s *Server) handleCronTick(w http.ResponseWriter, r *http.Request) {
 		if !claimed {
 			continue
 		}
-		for _, op := range []struct {
+
+		steps := []struct {
 			name string
 			fn   func(context.Context, string) error
 		}{
-			{"sampling", s.sampling.PollAccount}, {"policies", s.policies.EvaluateAccount}, {"quotas", s.members.DrainQuotas}, {"registration cleanup", s.members.CleanupRegistrations}} {
+			{"sampling", s.sampling.PollAccount},
+			{"policies", s.policies.EvaluateAccount},
+			{"quotas", s.members.DrainQuotas},
+			{"registration cleanup", s.members.CleanupRegistrations},
+		}
+
+		var acctFailedSteps []string
+		var acctErrors []string
+		samplingRanThisAttempt := false
+
+		for _, op := range steps {
+			if prevCompleted[op.name] {
+				// If sampling was retried during this attempt, always re-evaluate policies so newly
+				// fetched usage bytes are checked against quota stop thresholds immediately.
+				if !(op.name == "policies" && samplingRanThisAttempt) {
+					continue
+				}
+			}
+			if op.name == "sampling" {
+				samplingRanThisAttempt = true
+			}
 			if err := op.fn(r.Context(), acc.OwnerID); err != nil {
 				log.Printf("tick %s failed: %v", op.name, err)
+				acctFailedSteps = append(acctFailedSteps, op.name)
+				acctErrors = append(acctErrors, fmt.Sprintf("%s: %v", op.name, err))
 				tickErrors = append(tickErrors, fmt.Sprintf("%s: %v", op.name, err))
+				delete(prevCompleted, op.name)
+			} else {
+				prevCompleted[op.name] = true
 			}
+		}
+
+		// Record completed vs failed state in maintenance/tick so same-minute retry knows what to re-run.
+		completedList := make([]string, 0, len(prevCompleted))
+		for _, op := range steps {
+			if prevCompleted[op.name] {
+				completedList = append(completedList, op.name)
+			}
+		}
+		finalStatus := "completed"
+		finalCompletedAt := now
+		finalErr := ""
+		if len(acctFailedSteps) > 0 {
+			finalStatus = "failed"
+			finalCompletedAt = time.Time{}
+			finalErr = strings.Join(acctErrors, "; ")
+		}
+		if err := s.repo.UsageTransaction(r.Context(), acc.OwnerID, func(tx store.UsageTx) error {
+			var cur tickLease
+			if exists, err := tx.Read("maintenance", "tick", &cur); err != nil {
+				return err
+			} else if exists && cur.Minute.After(minute) {
+				// Newer minute already claimed; do not overwrite it.
+				return nil
+			}
+			cur.Minute = minute
+			cur.Status = finalStatus
+			cur.CompletedAt = finalCompletedAt
+			cur.LeaseUntil = time.Time{}
+			cur.CompletedSteps = completedList
+			cur.FailedSteps = acctFailedSteps
+			cur.LastError = finalErr
+			tx.Put("maintenance", "tick", cur)
+			return nil
+		}); err != nil {
+			log.Printf("tick finalize lease failed: %v", err)
+			acctFailedSteps = append(acctFailedSteps, "finalize")
+			acctErrors = append(acctErrors, fmt.Sprintf("finalize: %v", err))
+			tickErrors = append(tickErrors, fmt.Sprintf("finalize(%s): %v", acc.OwnerID, err))
+		}
+
+		if err := s.recordAccountTickOutcome(r.Context(), acc.OwnerID, now, acctFailedSteps, acctErrors); err != nil {
+			log.Printf("tick account status update failed: %v", err)
+			tickErrors = append(tickErrors, fmt.Sprintf("account(%s): %v", acc.OwnerID, err))
 		}
 		processed++
 	}
