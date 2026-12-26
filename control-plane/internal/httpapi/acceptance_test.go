@@ -191,7 +191,6 @@ func (h *testHarness) doJSON(method, path, bearer string, reqBody any, out any) 
 	return resp.StatusCode
 }
 
-
 func (h *testHarness) doAgentJSON(method, path, agentID string, priv ed25519.PrivateKey, reqBody any, extraHeaders map[string]string, out any) int {
 	h.t.Helper()
 	var raw []byte
@@ -363,6 +362,7 @@ func TestA02_A03_A04_ExactBoundariesAndAlertOnly(t *testing.T) {
 
 	// +1 byte -> triggers exactly 1 breach notification, ZERO stops!
 	h2.addTraffic("proj-a03", "us-west1-a", "202", "egress", "l1", h2.now.Add(-4*time.Minute), h2.now.Add(-3*time.Minute), 1)
+	h2.now = h2.now.Add(time.Minute)
 	h2.tick()
 	h2.tick() // idempotent second tick must not duplicate alert
 	if h2.emails.Count() != 1 {
@@ -500,7 +500,7 @@ func TestA09_A15_DedupCrossMonthAndBillingDisclaimer(t *testing.T) {
 	}
 }
 
-	// A10 + A11 + A12 + A13 + A14: Permission error/retry, rebuilt VM & revoked phone, IP change & manual stop no auto-resume,
+// A10 + A11 + A12 + A13 + A14: Permission error/retry, rebuilt VM & revoked phone, IP change & manual stop no auto-resume,
 // lowering quota preview/confirm, lock enforcement & external reboot.
 func TestA10_to_A14_PowerReliabilityAndSecurity(t *testing.T) {
 	h := newHarness(t, "owner_sec", "proj-sec")
@@ -520,9 +520,10 @@ func TestA10_to_A14_PowerReliabilityAndSecurity(t *testing.T) {
 	h.addTraffic("proj-sec", "asia-northeast1-a", "601", "egress", "l1", h.now.Add(-5*time.Minute), h.now.Add(-4*time.Minute), 12_000_000_000)
 	h.tick()
 
-	// Clear transient error and advance 31s -> retry succeeds on Tokyo while US remains failed_permission
+	// Clear transient error and advance to the next scheduled tick -> retry succeeds on Tokyo while US remains failed_permission
 	h.prov.SetStopError("proj-sec", "asia-northeast1-a", "tokyo", nil)
 	h.now = h.now.Add(35 * time.Second)
+	h.now = h.now.Add(time.Minute) // next scheduled window
 	h.tick()
 
 	tokyoLive, _ := h.prov.GetInstance(context.Background(), "proj-sec", "asia-northeast1-a", "tokyo")
@@ -537,6 +538,7 @@ func TestA10_to_A14_PowerReliabilityAndSecurity(t *testing.T) {
 	}
 	// External console reboot while locked -> tick detects RUNNING & stops again!
 	h.prov.SetInstanceState("proj-sec", "asia-northeast1-a", "tokyo", "RUNNING")
+	h.now = h.now.Add(time.Minute) // next scheduled window
 	h.tick()
 	tokyoLive, _ = h.prov.GetInstance(context.Background(), "proj-sec", "asia-northeast1-a", "tokyo")
 	if tokyoLive.State != "TERMINATED" {
@@ -561,6 +563,7 @@ func TestA10_to_A14_PowerReliabilityAndSecurity(t *testing.T) {
 
 	// A13: Lowering quota below current usage requires confirmation; unconfirmed rejected, confirmed stops immediately
 	h.addTraffic("proj-sec", "asia-northeast1-a", "601", "egress", "l1", h.now.Add(-3*time.Minute), h.now.Add(-2*time.Minute), 5_000_000_000)
+	h.now = h.now.Add(time.Minute) // next scheduled window
 	h.tick()
 	var prevResp apiv1.PolicyPreviewResponse
 	h.doJSON(http.MethodPost, "/api/v1/policies/preview", tok, apiv1.PolicyUpsertRequest{
@@ -580,6 +583,7 @@ func TestA10_to_A14_PowerReliabilityAndSecurity(t *testing.T) {
 
 	// A11: Rebuilt instance with same name but new numeric ID -> control paused
 	h.prov.RebuildInstanceWithNewID("proj-sec", "asia-northeast1-a", "tokyo", "999999")
+	h.now = h.now.Add(time.Minute) // next scheduled window
 	h.tick()
 	if code := h.doJSON(http.MethodPost, "/api/v1/nodes/power?nodeKey="+nkT, tok, apiv1.PowerActionRequest{Action: "stop"}, nil); code != http.StatusConflict {
 		t.Fatalf("A11 failed: rebuilt instance should block control with 409, got %d", code)
@@ -754,9 +758,9 @@ func TestA16_to_A22_MemberManagementAndNodeAgent(t *testing.T) {
 		t.Fatalf("A19 failed: owner report_lost_owner_device failed: %d", code)
 	}
 
-	// A17 + A20: Blacklist classmate while Oregon agent is offline (>45s stale heartbeat)
+	// A17 + A20: Blacklist classmate while Oregon agent is offline (>120s stale heartbeat)
 	// First make Tokyo fresh & Oregon stale
-	h.now = h.now.Add(60 * time.Second)
+	h.now = h.now.Add(121 * time.Second)
 	h.doAgentJSON(http.MethodGet, "/agent/v1/sync", agTokyo, privTokyo, nil, nil, nil)
 
 	var blRes apiv1.MemberActionResponse

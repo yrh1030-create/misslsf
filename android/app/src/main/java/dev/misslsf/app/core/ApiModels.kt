@@ -686,6 +686,11 @@ data class HealthComponentStatusDto(
 
 @Serializable
 data class NodeCapabilityHealthDto(
+    val agentVersion: String = "",
+    val lastUsageAtUtc: String = "",
+    val pendingDeltas: Long? = null,
+    val oldestPendingUtc: String = "",
+    val uploadError: String = "",
     val nodeKey: String = "",
     val alias: String = "",
     val zone: String = "",

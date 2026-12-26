@@ -50,6 +50,19 @@ func (x *CodeState) Purge(now time.Time) {
 }
 
 func KeepRevision(old NodeAgent, incoming NodeAgent) NodeAgent {
+	if old.LastHeartbeatAt.After(incoming.LastHeartbeatAt) {
+		incoming.LastHeartbeatAt = old.LastHeartbeatAt
+	}
+	if old.LastUsageAt.After(incoming.LastUsageAt) {
+		incoming.LastUsageAt = old.LastUsageAt
+		incoming.AgentVersion = old.AgentVersion
+	}
+	if old.QueueAt.After(incoming.QueueAt) {
+		incoming.QueueAt = old.QueueAt
+		incoming.PendingDeltas = old.PendingDeltas
+		incoming.OldestPendingUtc = old.OldestPendingUtc
+		incoming.UploadError = old.UploadError
+	}
 	if old.ConfigRevision > incoming.ConfigRevision {
 		incoming.ConfigRevision = old.ConfigRevision
 	}

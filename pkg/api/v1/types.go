@@ -554,6 +554,7 @@ type AgentObservedPeer struct {
 }
 
 type AgentUsageReportRequest struct {
+	Queue         *QueueStats         `json:"queue,omitempty"`
 	AgentVersion  string              `json:"agentVersion"`
 	ReportedAtUtc string              `json:"reportedAtUtc"`
 	ObservedPeers []AgentObservedPeer `json:"observedPeers,omitempty"`
@@ -611,4 +612,10 @@ type BillingLinksResponse struct {
 	CreditsURL        string `json:"creditsUrl"`
 	Disclaimer        string `json:"disclaimer"`
 	BillingDataLinked bool   `json:"billingDataLinked"`
+}
+
+type QueueStats struct {
+	Pending int64
+	Oldest  string
+	Failure string
 }

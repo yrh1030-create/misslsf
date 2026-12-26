@@ -271,7 +271,7 @@ build_and_push_image() {
   fi
 
   IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/${SERVICE_NAME}:latest"
-  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  if [[ "${MISSLSF_BUILD_MODE:-auto}" != cloud ]] && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     info "使用本地 Docker 构建并推送 ${IMAGE}"
     gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
     docker build -f "${REPO_ROOT}/control-plane/Dockerfile" -t "${IMAGE}" "${REPO_ROOT}"

@@ -21,11 +21,11 @@ import (
 )
 
 var (
-	ErrBlockedByLock     = errors.New("instance is blocked by active quota stop lock")
-	ErrManagedGroupRO    = errors.New("managed instance group VM is read-only")
-	ErrRebuiltMismatch   = errors.New("instance numeric ID changed after rebuild; rebind required")
-	ErrInvalidPolicy     = errors.New("invalid policy configuration")
-	ErrConfirmRequired   = errors.New("explicit user confirmation is required for this high-impact action")
+	ErrBlockedByLock   = errors.New("instance is blocked by active quota stop lock")
+	ErrManagedGroupRO  = errors.New("managed instance group VM is read-only")
+	ErrRebuiltMismatch = errors.New("instance numeric ID changed after rebuild; rebind required")
+	ErrInvalidPolicy   = errors.New("invalid policy configuration")
+	ErrConfirmRequired = errors.New("explicit user confirmation is required for this high-impact action")
 )
 
 var retryBackoffSchedule = []time.Duration{
@@ -257,7 +257,10 @@ func (e *PolicyEngine) PreviewPolicy(ctx context.Context, ownerID, existingPolic
 			continue
 		}
 		memberNames = append(memberNames, displayAlias(nd))
-		eg, ig, _, _ := e.sampling.ComputeNodeUsageInWindow(ctx, ownerID, nk, spec, win.PeriodKey)
+		eg, ig, _, readErr := e.sampling.ComputeNodeUsageInWindow(ctx, ownerID, nk, spec, win.PeriodKey)
+		if readErr != nil {
+			return apiv1.PolicyPreviewResponse{}, readErr
+		}
 		currentUsed += selectDirectionBytes(p.Direction, eg, ig)
 		if nd.TrackingStartAt.IsZero() || nd.TrackingStartAt.After(win.StartUtc.Add(15*time.Minute)) {
 			hasGap = true
@@ -544,10 +547,12 @@ func (e *PolicyEngine) EvaluateAccount(ctx context.Context, ownerID string) erro
 		return err
 	}
 
+	var failures []error
+	ctx = context.WithValue(ctx, sampleCacheKey{}, sampleCache{})
 	// Track which locks remain valid across all policies
 	for _, p := range policies {
 		if err := e.evaluateSinglePolicy(ctx, ownerID, p, now); err != nil {
-			continue
+			failures = append(failures, err)
 		}
 	}
 
@@ -562,7 +567,7 @@ func (e *PolicyEngine) EvaluateAccount(ctx context.Context, ownerID string) erro
 			continue
 		}
 		if err := e.enforceActiveLockOnRunningNode(ctx, ownerID, nd, now); err != nil {
-			continue
+			failures = append(failures, err)
 		}
 	}
 
@@ -570,9 +575,11 @@ func (e *PolicyEngine) EvaluateAccount(ctx context.Context, ownerID string) erro
 	if acc, err := e.repo.GetAccount(ctx, ownerID); err == nil {
 		acc.LastCloudTickAt = now
 		acc.UpdatedAt = now
-		_ = e.repo.UpsertAccount(ctx, acc)
+		if err := e.repo.UpsertAccount(ctx, acc); err != nil {
+			failures = append(failures, err)
+		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string, p store.Policy, now time.Time) error {
@@ -1059,7 +1066,7 @@ func (e *PolicyEngine) enforceActiveLockOnRunningNode(ctx context.Context, owner
 		ActionKey:     actKey,
 		OwnerID:       ownerID,
 		NodeKey:       fresh.NodeKey,
-		NodeAlias: displayAlias(fresh),
+		NodeAlias:     displayAlias(fresh),
 		InstanceID:    fresh.InstanceID,
 		PolicyID:      lock.PolicyID,
 		PeriodKey:     lock.PeriodKey,

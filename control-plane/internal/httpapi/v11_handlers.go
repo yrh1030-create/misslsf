@@ -114,16 +114,22 @@ func (s *Server) handleUnifiedHealth(w http.ResponseWriter, r *http.Request, cla
 	for _, nd := range nodes {
 		agStatus := "not_installed"
 		canKick := false
-		var agBeat string
+		var agBeat, version, lastUsage, oldest, uploadErr string
+		var queued *int64
 		var reason, hint string
 
 		if ag, agErr := s.repo.GetNodeAgentByNodeKey(r.Context(), claims.OwnerID, nd.NodeKey); agErr == nil {
+			version = ag.AgentVersion
+			if !ag.LastUsageAt.IsZero() {
+				lastUsage = ag.LastUsageAt.UTC().Format(time.RFC3339)
+			}
+			queued, oldest, uploadErr = ag.PendingDeltas, ag.OldestPendingUtc, ag.UploadError
 			if !ag.LastHeartbeatAt.IsZero() {
 				agBeat = ag.LastHeartbeatAt.Format(time.RFC3339)
 			}
 			if now.Sub(ag.LastHeartbeatAt) > engine.AgentOnlineTimeout {
 				agStatus = "offline"
-				reason = "节点管理程序超过 45 秒未上报心跳（离线期间无法实时踢人）"
+				reason = "节点管理程序超过 120 秒未上报心跳（离线期间无法实时踢人）"
 				anyDegraded = true
 			} else if ag.Mode == "observe_only" {
 				agStatus = "observe_only"
@@ -156,6 +162,7 @@ func (s *Server) handleUnifiedHealth(w http.ResponseWriter, r *http.Request, cla
 			alias = nd.Name
 		}
 		nh := apiv1.NodeCapabilityHealth{
+			AgentVersion: version, LastUsageAtUtc: lastUsage, PendingDeltas: queued, OldestPendingUtc: oldest, UploadError: uploadErr,
 			NodeKey:          nd.NodeKey,
 			Alias:            alias,
 			Zone:             nd.Zone,
@@ -275,7 +282,11 @@ func (s *Server) handleTrafficReconcile(w http.ResponseWriter, r *http.Request, 
 	todaySampleCount := 0
 
 	for _, nd := range scopeNodes {
-		eg, ig, _, _ := s.sampling.ComputeNodeUsageInWindow(r.Context(), claims.OwnerID, nd.NodeKey, periodSpec, win.PeriodKey)
+		eg, ig, _, usageErr := s.sampling.ComputeNodeUsageInWindow(r.Context(), claims.OwnerID, nd.NodeKey, periodSpec, win.PeriodKey)
+		if usageErr != nil {
+			writeError(w, 503, "METRICS_UNAVAILABLE", "retry")
+			return
+		}
 		nicPeriodEg += eg
 		nicPeriodIg += ig
 
@@ -286,7 +297,11 @@ func (s *Server) handleTrafficReconcile(w http.ResponseWriter, r *http.Request, 
 			monLast = nd.LastSampleAt
 		}
 
-		tSamples, _ := s.repo.ListMetricSamples(r.Context(), claims.OwnerID, nd.NodeKey, todayStartUtc, now)
+		tSamples, listErr := s.repo.ListMetricSamples(r.Context(), claims.OwnerID, nd.NodeKey, todayStartUtc, now)
+		if listErr != nil {
+			writeError(w, 503, "METRICS_UNAVAILABLE", "retry")
+			return
+		}
 		for _, sm := range tSamples {
 			todaySampleCount++
 			if sm.MetricType == "egress" {
@@ -312,7 +327,11 @@ func (s *Server) handleTrafficReconcile(w http.ResponseWriter, r *http.Request, 
 	for _, g := range grants {
 		knownGrant[g.GrantID] = true
 	}
-	wgRecs, _ := s.repo.ListPeerUsageRecords(r.Context(), claims.OwnerID, win.StartUtc, win.EndUtc)
+	wgRecs, listErr := s.repo.ListPeerUsageRecords(r.Context(), claims.OwnerID, win.StartUtc, win.EndUtc)
+	if listErr != nil {
+		writeError(w, 503, "METRICS_UNAVAILABLE", "retry")
+		return
+	}
 	var wgPeriodTx, wgPeriodRx, wgTodayTx, wgTodayRx, unassigned int64
 	var wgStart, wgLast time.Time
 	for _, r := range wgRecs {

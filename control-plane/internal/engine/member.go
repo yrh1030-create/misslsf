@@ -29,7 +29,7 @@ var (
 )
 
 const (
-	AgentOnlineTimeout       = 45 * time.Second
+	AgentOnlineTimeout       = 120 * time.Second
 	RecentHandshakeThreshold = 5 * time.Minute
 	IdleHandshakeThreshold   = 24 * time.Hour
 )
@@ -1127,7 +1127,9 @@ func (e *MemberEngine) UpdateMemberQuota(ctx context.Context, ownerID, memberID 
 	if err := e.repo.SaveMember(ctx, mem); err != nil {
 		return store.Member{}, err
 	}
-	e.evaluateMemberQuotaLocked(ctx, ownerID, mem, now)
+	if err := e.evaluateMemberQuotaLocked(ctx, ownerID, mem, now); err != nil {
+		return store.Member{}, err
+	}
 	return e.repo.GetMember(ctx, ownerID, memberID)
 }
 
@@ -1317,102 +1319,6 @@ func (e *MemberEngine) HandleAgentAck(ctx context.Context, ag store.NodeAgent, r
 	return nil
 }
 
-// IngestAgentUsage stores observed peers and exact-once deduplicated peer usage deltas,
-// then evaluates personal quotas WITHOUT ever stopping the VM (PRD §4.3, A18, A21).
-func (e *MemberEngine) IngestAgentUsage(ctx context.Context, ag store.NodeAgent, req apiv1.AgentUsageReportRequest) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	now := e.nowFunc()
-	ag.LastHeartbeatAt = now
-	if req.AgentVersion != "" {
-		ag.AgentVersion = req.AgentVersion
-	}
-	ag.UpdatedAt = now
-	_ = e.repo.SaveNodeAgent(ctx, ag)
-
-	for _, op := range req.ObservedPeers {
-		var hs time.Time
-		if op.LastHandshakeUtc != "" {
-			hs, _ = time.Parse(time.RFC3339, op.LastHandshakeUtc)
-		}
-		_, existingGrantErr := e.repo.FindPeerGrantByPublicKey(ctx, ag.OwnerID, op.PublicKey)
-		_ = e.repo.UpsertObservedPeer(ctx, store.ObservedPeer{
-			OwnerID:          ag.OwnerID,
-			NodeKey:          ag.NodeKey,
-			PublicKey:        op.PublicKey,
-			ShortFingerprint: op.ShortFingerprint,
-			AllowedIPs:       op.AllowedIPs,
-			LastHandshakeAt:  hs,
-			Claimed:          existingGrantErr == nil,
-			FirstSeenAt:      now,
-			LastSeenAt:       now,
-		})
-	}
-
-	var recs []store.PeerUsageRecord
-	touchedMembers := make(map[string]bool)
-
-	for _, d := range req.Deltas {
-		rx, err1 := units.ParseBytesString(d.DeltaRxBytes)
-		tx, err2 := units.ParseBytesString(d.DeltaTxBytes)
-		if err1 != nil || err2 != nil || rx < 0 || tx < 0 {
-			continue
-		}
-		sampledAt, err := time.Parse(time.RFC3339, d.SampledAtUtc)
-		if err != nil {
-			sampledAt = now
-		}
-
-		grant, err := e.repo.FindPeerGrantByPublicKey(ctx, ag.OwnerID, d.PublicKey)
-		if err != nil || grant.NodeKey != ag.NodeKey {
-			continue
-		}
-		if d.LastHandshakeUtc != "" {
-			if hs, err := time.Parse(time.RFC3339, d.LastHandshakeUtc); err == nil && hs.After(grant.LastHandshakeAt) {
-				grant.LastHandshakeAt = hs
-			}
-		}
-		if d.MultiSourceHint {
-			grant.MultiSourceHint = true
-			if dev, err := e.repo.GetMemberDevice(ctx, ag.OwnerID, grant.DeviceID); err == nil && !dev.MultiSourceHint {
-				dev.MultiSourceHint = true
-				_ = e.repo.SaveMemberDevice(ctx, dev)
-			}
-		}
-		grant.UpdatedAt = now
-		_ = e.repo.SavePeerGrant(ctx, grant)
-
-		dedupKey := fmt.Sprintf("%s|%s|%s|%d|%d", ag.NodeAgentID, d.IfaceEpoch, d.ShortFingerprint, d.SegmentID, d.Seq)
-		recs = append(recs, store.PeerUsageRecord{
-			DedupKey:         dedupKey,
-			OwnerID:          ag.OwnerID,
-			NodeKey:          ag.NodeKey,
-			MemberID:         grant.MemberID,
-			DeviceID:         grant.DeviceID,
-			GrantID:          grant.GrantID,
-			PublicKey:        grant.PublicKey,
-			ShortFingerprint: grant.ShortFingerprint,
-			SampledAtUtc:     sampledAt.UTC(),
-			DeltaRxBytes:     rx,
-			DeltaTxBytes:     tx,
-		})
-		touchedMembers[grant.MemberID] = true
-	}
-
-	if _, err := e.repo.PutPeerUsageRecords(ctx, recs); err != nil {
-		return err
-	}
-
-	// Re-evaluate personal quota for each touched member (NEVER stops VM! A18)
-	for mid := range touchedMembers {
-		if mem, err := e.repo.GetMember(ctx, ag.OwnerID, mid); err == nil {
-			e.evaluateMemberQuotaLocked(ctx, ag.OwnerID, mem, now)
-		}
-	}
-	return nil
-}
-
 // CleanupRegistrations runs both on the scheduler and when the list is opened.
 func (e *MemberEngine) CleanupRegistrations(ctx context.Context, ownerID string) error {
 	e.mu.Lock()
@@ -1463,6 +1369,7 @@ func (e *MemberEngine) ComputeMemberSummaries(ctx context.Context, ownerID strin
 		}
 	}
 
+	byWindow := map[[2]time.Time][]store.PeerUsageRecord{}
 	out := make([]apiv1.MemberDTO, 0)
 	for _, mem := range members {
 		// Hide consolidated legacy duplicate shells from primary member list (V1.1 §3.2, B01)
@@ -1470,7 +1377,15 @@ func (e *MemberEngine) ComputeMemberSummaries(ctx context.Context, ownerID strin
 			continue
 		}
 		win, _ := period.WindowAt(period.Spec{ResetDay: maxInt(mem.QuotaResetDay, 1), Timezone: defaultTZ(mem.QuotaTimezone)}, now)
-		usageRecs, _ := e.repo.ListPeerUsageRecords(ctx, ownerID, win.StartUtc, win.EndUtc)
+		key := [2]time.Time{win.StartUtc, win.EndUtc}
+		usageRecs, ok := byWindow[key]
+		if !ok {
+			usageRecs, err = e.repo.ListPeerUsageRecords(ctx, ownerID, win.StartUtc, win.EndUtc)
+			if err != nil {
+				return nil, err
+			}
+			byWindow[key] = usageRecs
+		}
 
 		// Include consolidated legacy member IDs deduplicated by DedupKey (never double-counted! B11)
 		memberIDSet := map[string]bool{mem.MemberID: true}
@@ -1630,15 +1545,18 @@ func (e *MemberEngine) ComputeMemberSummaries(ctx context.Context, ownerID strin
 	return out, nil
 }
 
-func (e *MemberEngine) evaluateMemberQuotaLocked(ctx context.Context, ownerID string, mem store.Member, now time.Time) {
+func (e *MemberEngine) evaluateMemberQuotaLocked(ctx context.Context, ownerID string, mem store.Member, now time.Time) error {
 	if mem.IsOwner || mem.Blacklisted {
-		return
+		return nil
 	}
 	win, err := period.WindowAt(period.Spec{ResetDay: maxInt(mem.QuotaResetDay, 1), Timezone: defaultTZ(mem.QuotaTimezone)}, now)
 	if err != nil {
-		return
+		return err
 	}
-	recs, _ := e.repo.ListPeerUsageRecords(ctx, ownerID, win.StartUtc, win.EndUtc)
+	recs, err := e.repo.ListPeerUsageRecords(ctx, ownerID, win.StartUtc, win.EndUtc)
+	if err != nil {
+		return err
+	}
 	var txSum, rxSum int64
 	for _, r := range recs {
 		if r.MemberID != mem.MemberID {
@@ -1659,33 +1577,19 @@ func (e *MemberEngine) evaluateMemberQuotaLocked(ctx context.Context, ownerID st
 				mem.Status = "whitelist"
 				e.reactivatePausedGrantsForQuotaLocked(ctx, ownerID, mem.MemberID, now)
 			}
-			_ = e.repo.SaveMember(ctx, mem)
+			if err := e.repo.SaveMember(ctx, mem); err != nil {
+				return err
+			}
 		}
-		return
+		return nil
 	}
 
 	if used >= mem.QuotaLimitBytes {
 		if mem.QuotaMode == "auto_pause" {
 			if mem.QuotaLockedPeriod != win.PeriodKey {
-				mem.QuotaLockedPeriod = win.PeriodKey
-				mem.PermissionVersion++
-				mem.Status = "quota_locked"
-				mem.UpdatedAt = now
-				_ = e.repo.SaveMember(ctx, mem)
-
-				grants, _ := e.repo.ListPeerGrants(ctx, ownerID)
-				nodesBumped := make(map[string]bool)
-				for _, g := range grants {
-					if g.MemberID == mem.MemberID && g.Status == "active" {
-						g.Status = "paused"
-						g.SyncState = "submitted"
-						g.UpdatedAt = now
-						_ = e.repo.SavePeerGrant(ctx, g)
-						nodesBumped[g.NodeKey] = true
-					}
-				}
-				for nk := range nodesBumped {
-					e.bumpNodeRevisionLocked(ctx, ownerID, nk, now)
+				changed, err := e.applyBreach(ctx, mem, win.PeriodKey, now, true)
+				if err != nil || !changed {
+					return err
 				}
 				_ = e.notifier.Dispatch(ctx, notify.Message{
 					OwnerID:   ownerID,
@@ -1700,9 +1604,10 @@ func (e *MemberEngine) evaluateMemberQuotaLocked(ctx context.Context, ownerID st
 				})
 			}
 		} else if mem.BreachNotifiedKey != win.PeriodKey {
-			mem.BreachNotifiedKey = win.PeriodKey
-			mem.UpdatedAt = now
-			_ = e.repo.SaveMember(ctx, mem)
+			changed, err := e.applyBreach(ctx, mem, win.PeriodKey, now, false)
+			if err != nil || !changed {
+				return err
+			}
 			_ = e.notifier.Dispatch(ctx, notify.Message{
 				OwnerID:   ownerID,
 				Category:  "member",
@@ -1723,8 +1628,11 @@ func (e *MemberEngine) evaluateMemberQuotaLocked(ctx context.Context, ownerID st
 			e.reactivatePausedGrantsForQuotaLocked(ctx, ownerID, mem.MemberID, now)
 		}
 		mem.UpdatedAt = now
-		_ = e.repo.SaveMember(ctx, mem)
+		if err := e.repo.SaveMember(ctx, mem); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (e *MemberEngine) refreshMemberStatusLocked(ctx context.Context, ownerID string, mem store.Member, now time.Time) store.Member {

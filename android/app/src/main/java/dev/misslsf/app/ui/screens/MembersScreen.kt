@@ -1,5 +1,7 @@
 package dev.misslsf.app.ui.screens
 
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -105,10 +107,13 @@ fun MembersScreen(
             .filter { it > System.currentTimeMillis() - 60_000L }
             .minOrNull()
     }
-    LaunchedEffect(state.activeAccount?.connectionId, nextDeadline) {
-        if (nextDeadline != null) {
-            delay((nextDeadline - System.currentTimeMillis()).coerceAtLeast(0L) + 1200L)
-            onRefresh()
+    val pageLifecycle = androidx.compose.ui.platform.LocalView.current.findViewTreeLifecycleOwner()
+    LaunchedEffect(pageLifecycle, state.activeAccount?.connectionId, nextDeadline) {
+        pageLifecycle?.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            if (nextDeadline != null) {
+                delay((nextDeadline - System.currentTimeMillis()).coerceAtLeast(0L) + 1200L)
+                onRefresh()
+            }
         }
     }
 

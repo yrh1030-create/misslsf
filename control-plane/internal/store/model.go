@@ -410,18 +410,23 @@ type NodeBootstrapToken struct {
 }
 
 type NodeAgent struct {
-	NodeAgentID     string    `json:"nodeAgentId"`
-	OwnerID         string    `json:"ownerId"`
-	NodeKey         string    `json:"nodeKey"`
-	AgentPublicKey  string    `json:"agentPublicKey"` // Base64 Ed25519
-	Mode            string    `json:"mode"`           // observe_only | managed
-	ConfigRevision  int64     `json:"configRevision"`
-	AppliedRevision int64     `json:"appliedRevision"`
-	AgentVersion    string    `json:"agentVersion"`
-	LastHeartbeatAt time.Time `json:"lastHeartbeatAt"`
-	Revoked         bool      `json:"revoked"`
-	CreatedAt       time.Time `json:"createdAt"`
-	UpdatedAt       time.Time `json:"updatedAt"`
+	LastUsageAt      time.Time
+	QueueAt          time.Time
+	PendingDeltas    *int64
+	OldestPendingUtc string
+	UploadError      string
+	NodeAgentID      string    `json:"nodeAgentId"`
+	OwnerID          string    `json:"ownerId"`
+	NodeKey          string    `json:"nodeKey"`
+	AgentPublicKey   string    `json:"agentPublicKey"` // Base64 Ed25519
+	Mode             string    `json:"mode"`           // observe_only | managed
+	ConfigRevision   int64     `json:"configRevision"`
+	AppliedRevision  int64     `json:"appliedRevision"`
+	AgentVersion     string    `json:"agentVersion"`
+	LastHeartbeatAt  time.Time `json:"lastHeartbeatAt"`
+	Revoked          bool      `json:"revoked"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
 type ObservedPeer struct {

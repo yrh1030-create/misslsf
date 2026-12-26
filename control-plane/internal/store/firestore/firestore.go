@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"time"
 
@@ -266,7 +267,9 @@ func (s *Store) PutMetricSamples(ctx context.Context, samples []store.MetricSamp
 	for bk, list := range grouped {
 		docID := fmt.Sprintf("%s_%s", docKey(bk.nodeKey), bk.hour.Format("2006010215"))
 		ref := s.ownerSub(bk.ownerID, "usage_buckets").Doc(docID)
+		var committed int
 		err := s.client.RunTransaction(ctx, func(ctx context.Context, tx *cfirestore.Transaction) error {
+			count := 0
 			var doc usageBucketDoc
 			snap, err := tx.Get(ref)
 			if err != nil {
@@ -290,10 +293,11 @@ func (s *Store) PutMetricSamples(ctx context.Context, samples []store.MetricSamp
 				k := docKey(sm.DedupKey)
 				if _, exists := doc.Samples[k]; !exists {
 					doc.Samples[k] = sm
-					inserted++
+					count++
 					changed = true
 				}
 			}
+			committed = count
 			if !changed {
 				return nil
 			}
@@ -302,6 +306,7 @@ func (s *Store) PutMetricSamples(ctx context.Context, samples []store.MetricSamp
 		if err != nil {
 			return inserted, err
 		}
+		inserted += committed
 	}
 	return inserted, nil
 }
@@ -329,7 +334,7 @@ func (s *Store) ListMetricSamples(ctx context.Context, ownerID, nodeKey string, 
 		}
 		var doc usageBucketDoc
 		if err := snap.DataTo(&doc); err != nil {
-			continue
+			return nil, err
 		}
 		for _, sm := range doc.Samples {
 			if !endUtc.IsZero() && !sm.IntervalStart.Before(endUtc) {
@@ -888,7 +893,11 @@ func (s *Store) SaveNodeAgent(ctx context.Context, ag store.NodeAgent) error {
 		if err := doc.DataTo(&old); err != nil {
 			return err
 		}
-		return tx.Set(ref, store.KeepRevision(old, ag))
+		next := store.KeepRevision(old, ag)
+		if reflect.DeepEqual(next, old) {
+			return nil
+		}
+		return tx.Set(ref, next)
 	})
 }
 
@@ -1004,7 +1013,9 @@ func (s *Store) PutPeerUsageRecords(ctx context.Context, recs []store.PeerUsageR
 	inserted := 0
 	for bk, list := range grouped {
 		ref := s.ownerSub(bk.ownerID, "peer_usage_buckets").Doc(bk.day.Format("20060102"))
+		var committed int
 		err := s.client.RunTransaction(ctx, func(ctx context.Context, tx *cfirestore.Transaction) error {
+			count := 0
 			var doc peerUsageBucketDoc
 			snap, err := tx.Get(ref)
 			if err != nil {
@@ -1027,10 +1038,11 @@ func (s *Store) PutPeerUsageRecords(ctx context.Context, recs []store.PeerUsageR
 				k := docKey(r.DedupKey)
 				if _, exists := doc.Records[k]; !exists {
 					doc.Records[k] = r
-					inserted++
+					count++
 					changed = true
 				}
 			}
+			committed = count
 			if !changed {
 				return nil
 			}
@@ -1039,44 +1051,9 @@ func (s *Store) PutPeerUsageRecords(ctx context.Context, recs []store.PeerUsageR
 		if err != nil {
 			return inserted, err
 		}
+		inserted += committed
 	}
 	return inserted, nil
-}
-
-func (s *Store) ListPeerUsageRecords(ctx context.Context, ownerID string, startUtc, endUtc time.Time) ([]store.PeerUsageRecord, error) {
-	q := s.ownerSub(ownerID, "peer_usage_buckets").Query
-	if !startUtc.IsZero() {
-		dayStart := time.Date(startUtc.UTC().Year(), startUtc.UTC().Month(), startUtc.UTC().Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
-		q = q.Where("bucketDay", ">=", dayStart)
-	}
-	if !endUtc.IsZero() {
-		q = q.Where("bucketDay", "<=", endUtc.UTC())
-	}
-	it := q.Documents(ctx)
-	var out []store.PeerUsageRecord
-	for {
-		snap, err := it.Next()
-		if errors.Is(err, iterator.Done) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		var doc peerUsageBucketDoc
-		if err := snap.DataTo(&doc); err != nil {
-			continue
-		}
-		for _, r := range doc.Records {
-			if !startUtc.IsZero() && r.SampledAtUtc.Before(startUtc) {
-				continue
-			}
-			if !endUtc.IsZero() && !r.SampledAtUtc.Before(endUtc) {
-				continue
-			}
-			out = append(out, r)
-		}
-	}
-	return out, nil
 }
 
 func (s *Store) AppendAuditEvent(ctx context.Context, ev store.AuditEvent) error {

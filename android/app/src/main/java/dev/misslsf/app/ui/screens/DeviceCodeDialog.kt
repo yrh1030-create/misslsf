@@ -1,5 +1,7 @@
 package dev.misslsf.app.ui.screens
 
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -78,24 +80,27 @@ internal fun DeviceCodeDialog(
         if (history) runCatching { list(connection) }.onSuccess { recent = it }
             .onFailure { error = "读取失败，请重新打开" }
     }
-    LaunchedEffect(record?.inviteId) {
-        val id = record?.inviteId ?: return@LaunchedEffect
-        var tick = 0
-        while (current?.inviteId == id) {
-            delay(1000)
-            now = Instant.now().epochSecond
-            val old = current ?: break
-            if (old.status == "waiting" && Instant.parse(old.expiresAtUtc).epochSecond <= now) {
-                current = old.copy(code = "", status = "expired")
+    val pageLifecycle = androidx.compose.ui.platform.LocalView.current.findViewTreeLifecycleOwner()
+    LaunchedEffect(pageLifecycle, record?.inviteId) {
+        pageLifecycle?.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            val id = record?.inviteId ?: return@repeatOnLifecycle
+            var tick = 0
+            while (current?.inviteId == id && current?.status !in listOf("connected", "expired")) {
+                delay(1000)
+                now = Instant.now().epochSecond
+                val old = current ?: break
+                if (old.status == "waiting" && Instant.parse(old.expiresAtUtc).epochSecond <= now) {
+                    current = old.copy(code = "", status = "expired")
+                }
+                if (++tick % 5 != 0 || busy) continue
+                val next = runCatching { call(connection, null, id, false) }.getOrNull()
+                if (next == null) { error = "连接中断，正在重试"; continue }
+                if (current?.inviteId != id || busy) continue
+                error = ""
+                current = next.copy(code = if (next.status == "waiting" && current?.status == "waiting") current?.code.orEmpty() else "")
+                if (next.deviceId.isNotEmpty() && old.deviceId.isEmpty()) onRefresh()
+                if (next.status == "expired" || next.status == "connected") break
             }
-            if (++tick % 5 != 0 || busy) continue
-            val next = runCatching { call(connection, null, id, false) }.getOrNull()
-            if (next == null) { error = "连接中断，正在重试"; continue }
-            if (current?.inviteId != id || busy) continue
-            error = ""
-            current = next.copy(code = if (next.status == "waiting" && current?.status == "waiting") current?.code.orEmpty() else "")
-            if (next.deviceId.isNotEmpty() && old.deviceId.isEmpty()) onRefresh()
-            if (next.status == "expired" || next.status == "connected") break
         }
     }
 

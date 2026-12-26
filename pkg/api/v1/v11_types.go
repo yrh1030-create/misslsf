@@ -21,6 +21,11 @@ type HealthComponentStatus struct {
 }
 
 type NodeCapabilityHealth struct {
+	AgentVersion     string `json:"agentVersion,omitempty"`
+	LastUsageAtUtc   string `json:"lastUsageAtUtc,omitempty"`
+	PendingDeltas    *int64 `json:"pendingDeltas,omitempty"`
+	OldestPendingUtc string `json:"oldestPendingUtc,omitempty"`
+	UploadError      string `json:"uploadError,omitempty"`
 	NodeKey          string `json:"nodeKey"`
 	Alias            string `json:"alias"`
 	Zone             string `json:"zone"`
@@ -37,20 +42,20 @@ type NodeCapabilityHealth struct {
 }
 
 type UnifiedHealthResponse struct {
-	Status                string                 `json:"status"`           // healthy | degraded | unknown
-	ProtectionStatus      string                 `json:"protectionStatus"` // healthy | partial | delayed | failed | unknown
-	ProtectionSummary     string                 `json:"protectionSummary"`
-	APIVersion            string                 `json:"apiVersion"`
-	MinAppVersion         string                 `json:"minAppVersion"`
-	ProjectID             string                 `json:"projectId"`
-	Provider              string                 `json:"provider"`
-	ServerTimeUtc         string                 `json:"serverTimeUtc"`
-	SuggestedRefreshSec   int                    `json:"suggestedRefreshSec"`
-	ControlService        HealthComponentStatus  `json:"controlService"`
-	CloudScheduler        HealthComponentStatus  `json:"cloudScheduler"`
-	NotificationChannel   HealthComponentStatus  `json:"notificationChannel"`
-	Nodes                 []NodeCapabilityHealth `json:"nodes"`
-	Capabilities          []string               `json:"capabilities,omitempty"`
+	Status              string                 `json:"status"`           // healthy | degraded | unknown
+	ProtectionStatus    string                 `json:"protectionStatus"` // healthy | partial | delayed | failed | unknown
+	ProtectionSummary   string                 `json:"protectionSummary"`
+	APIVersion          string                 `json:"apiVersion"`
+	MinAppVersion       string                 `json:"minAppVersion"`
+	ProjectID           string                 `json:"projectId"`
+	Provider            string                 `json:"provider"`
+	ServerTimeUtc       string                 `json:"serverTimeUtc"`
+	SuggestedRefreshSec int                    `json:"suggestedRefreshSec"`
+	ControlService      HealthComponentStatus  `json:"controlService"`
+	CloudScheduler      HealthComponentStatus  `json:"cloudScheduler"`
+	NotificationChannel HealthComponentStatus  `json:"notificationChannel"`
+	Nodes               []NodeCapabilityHealth `json:"nodes"`
+	Capabilities        []string               `json:"capabilities,omitempty"`
 }
 
 // --- V1.1 Migration Inventory, Preview, Apply & Rollback (V1.1 §3.2, B01, B11) ---
@@ -83,15 +88,15 @@ type MigrationInventoryResponse struct {
 }
 
 type ClaimAssignmentItem struct {
-	GrantID         string   `json:"grantId,omitempty"`   // existing grant ID
-	PublicKey       string   `json:"publicKey,omitempty"` // or observed peer public key
-	NodeKey         string   `json:"nodeKey,omitempty"`
-	TargetMemberID  string   `json:"targetMemberId,omitempty"` // empty + TargetIsOwner=true -> single Owner profile
-	TargetIsOwner   bool     `json:"targetIsOwner"`
-	TargetMemberNew string   `json:"targetMemberName,omitempty"`
-	TargetDeviceID  string   `json:"targetDeviceId,omitempty"` // empty -> create/reuse named logical device
-	TargetDeviceLab string   `json:"targetDeviceLabel"`
-	Platform        string   `json:"platform,omitempty"` // android | ios | windows | macos | linux
+	GrantID         string `json:"grantId,omitempty"`   // existing grant ID
+	PublicKey       string `json:"publicKey,omitempty"` // or observed peer public key
+	NodeKey         string `json:"nodeKey,omitempty"`
+	TargetMemberID  string `json:"targetMemberId,omitempty"` // empty + TargetIsOwner=true -> single Owner profile
+	TargetIsOwner   bool   `json:"targetIsOwner"`
+	TargetMemberNew string `json:"targetMemberName,omitempty"`
+	TargetDeviceID  string `json:"targetDeviceId,omitempty"` // empty -> create/reuse named logical device
+	TargetDeviceLab string `json:"targetDeviceLabel"`
+	Platform        string `json:"platform,omitempty"` // android | ios | windows | macos | linux
 }
 
 type MigrationPreviewRequest struct {

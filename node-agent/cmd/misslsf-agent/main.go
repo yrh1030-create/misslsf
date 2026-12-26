@@ -26,7 +26,7 @@ import (
 	apiv1 "github.com/misslsf/misslsf/pkg/api/v1"
 )
 
-const agentVersion = "1.2.0"
+const agentVersion = "1.3.1"
 
 type agentConfig struct {
 	Endpoint      string `json:"endpoint"`
@@ -97,7 +97,12 @@ func main() {
 	bootEnforce := flag.Bool("boot-enforce", false, "Boot-time fail-closed guard (keeps owner peers, blocks guests until synced)")
 	endpointFlag := flag.String("endpoint", "", "Control plane HTTPS endpoint (for --register)")
 	bootstrapToken := flag.String("bootstrap-token", "", "One-time bootstrap token (for --register)")
+	showVersion := flag.Bool("version", false, "Print installed version")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(agentVersion)
+		return
+	}
 
 	_ = os.MkdirAll(*dataDir, 0700)
 	cfgPath := filepath.Join(*dataDir, "config.json")
@@ -157,7 +162,7 @@ func main() {
 		log.Fatal("invalid Ed25519 private key in config")
 	}
 
-	st, err := collector.Open(dbPath, fmt.Sprintf("boot_%d", time.Now().UTC().Unix()))
+	st, err := collector.Open(dbPath, fmt.Sprintf("boot_%d", time.Now().UTC().UnixNano()))
 	if err != nil {
 		log.Fatalf("open sqlite store: %v", err)
 	}
@@ -178,32 +183,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	var latestObserved []apiv1.AgentObservedPeer
-
-	flushUsage := func() {
-		ids, deltas, err := st.PeekPendingDeltas(200)
-		if err != nil {
-			log.Printf("[WARN] peek deltas: %v", err)
-			return
-		}
-		if len(deltas) == 0 && len(latestObserved) == 0 {
-			return
-		}
-		err = cli.SendUsage(ctx, apiv1.AgentUsageReportRequest{
-			AgentVersion:  agentVersion,
-			ReportedAtUtc: time.Now().UTC().Format(time.RFC3339),
-			ObservedPeers: latestObserved,
-			Deltas:        deltas,
-		})
-		if err != nil {
-			log.Printf("[WARN] usage upload failed (retained in SQLite queue): %v", err)
-			return
-		}
-		_ = st.DeletePendingDeltas(ids)
-	}
-
+	up := newUploader(st, cli, *dataDir)
+	done := make(chan struct{})
+	go func() { defer close(done); up.run(ctx) }()
+	defer func() { stop(); <-done }()
 	doSync := func() {
-		syncResp, changed, err := cli.PollSync(ctx)
+		syncResp, changed, err := cli.PollSync(ctx, up.stats()...)
 		if err != nil {
 			log.Printf("[WARN] sync poll error: %v", err)
 			return
@@ -227,7 +212,7 @@ func main() {
 			log.Printf("[ERROR] apply revision %d failed: %v", syncResp.ConfigRevision, applyErr)
 		}
 		// Immediately flush any final-before-revoke deltas captured during ApplySync!
-		flushUsage()
+		up.trigger()
 		if err := cli.SendAck(ctx, ack); err != nil {
 			log.Printf("[WARN] ack failed: %v", err)
 		}
@@ -244,13 +229,13 @@ func main() {
 			log.Printf("[WARN] record snapshot: %v", err)
 			return
 		}
-		latestObserved = obs
+		up.observe(obs)
 	}
 
 	// Startup sequence: immediate sample + sync + upload
 	doSample()
 	doSync()
-	flushUsage()
+	up.trigger()
 
 	sampleTicker := time.NewTicker(15 * time.Second)
 	syncTicker := time.NewTicker(10 * time.Second)
@@ -265,16 +250,15 @@ func main() {
 	for {
 		select {
 		case <-ctx.Done():
-			log.Println("Shutting down: flushing pending deltas...")
+			log.Println("Shutting down: preserving queued deltas for restart")
 			doSample()
-			flushUsage()
 			return
 		case <-sampleTicker.C:
 			doSample()
 		case <-syncTicker.C:
 			doSync()
 		case <-uploadTicker.C:
-			flushUsage()
+			up.trigger()
 		case <-expiryTicker.C:
 			_ = rec.EnforceLocalExpirations()
 		}

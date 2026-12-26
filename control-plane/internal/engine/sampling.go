@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"time"
 
@@ -16,10 +18,10 @@ import (
 )
 
 const (
-	SlidingRepollWindow       = 15 * time.Minute
-	DelayAlertThreshold       = 10 * time.Minute
-	MissingProtectThreshold   = 15 * time.Minute
-	RetentionDays             = 45
+	SlidingRepollWindow     = 15 * time.Minute
+	DelayAlertThreshold     = 10 * time.Minute
+	MissingProtectThreshold = 15 * time.Minute
+	RetentionDays           = 45
 )
 
 // SamplingEngine ingests deduplicated cloud monitoring deltas, backfills history,
@@ -58,9 +60,11 @@ func (e *SamplingEngine) PollAccount(ctx context.Context, ownerID string) error 
 		return nil
 	}
 
+	var failures []error
 	// Group nodes by project for batch monitoring queries.
 	byProject := make(map[string][]store.BoundNode)
 	for _, n := range nodes {
+		original := n
 		// Refresh live instance state, IP, network tier, and detect same-name rebuild (A11).
 		live, gErr := e.provider.GetInstance(ctx, n.ProjectID, n.Zone, n.Name)
 		if gErr == nil {
@@ -96,8 +100,12 @@ func (e *SamplingEngine) PollAccount(ctx context.Context, ownerID string) error 
 					n.MissingDataSince = time.Time{}
 				}
 			}
-			n.UpdatedAt = now
-			_ = e.repo.SaveNode(ctx, n)
+			if !reflect.DeepEqual(n, original) {
+				n.UpdatedAt = now
+				if err := e.repo.SaveNode(ctx, n); err != nil {
+					failures = append(failures, err)
+				}
+			}
 		}
 		byProject[n.ProjectID] = append(byProject[n.ProjectID], n)
 	}
@@ -105,6 +113,7 @@ func (e *SamplingEngine) PollAccount(ctx context.Context, ownerID string) error 
 	windowStart := now.Add(-SlidingRepollWindow)
 	for projectID, pNodes := range byProject {
 		if err := e.queryAndStoreWindow(ctx, ownerID, projectID, pNodes, windowStart, now, true); err != nil {
+			failures = append(failures, err)
 			// Do not abort other projects; missing-data tracker will surface delay cleanly.
 			_ = e.repo.AppendAuditEvent(ctx, store.AuditEvent{
 				EventID:      "ev_" + auth.RandomHex(10),
@@ -118,7 +127,7 @@ func (e *SamplingEngine) PollAccount(ctx context.Context, ownerID string) error 
 			})
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // BackfillCurrentMonth performs day-by-day historical backfill when binding new nodes (PRD §5.2 item 1 & 4).
@@ -249,11 +258,11 @@ func (e *SamplingEngine) queryAndStoreWindow(
 			n.TrackingStartAt = et
 			changed = true
 		}
-		if r, ok := latestRateEgress[n.NodeKey]; ok {
+		if r, ok := latestRateEgress[n.NodeKey]; ok && n.CurrentEgressMbps != r {
 			n.CurrentEgressMbps = r
 			changed = true
 		}
-		if r, ok := latestRateIngress[n.NodeKey]; ok {
+		if r, ok := latestRateIngress[n.NodeKey]; ok && n.CurrentIngressMbps != r {
 			n.CurrentIngressMbps = r
 			changed = true
 		}
@@ -283,11 +292,20 @@ func (e *SamplingEngine) queryAndStoreWindow(
 		}
 		if changed {
 			n.UpdatedAt = now
-			_ = e.repo.SaveNode(ctx, n)
+			if err := e.repo.SaveNode(ctx, n); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
+
+type sampleCacheKey struct{}
+type sampleWindow struct {
+	owner, node string
+	from, to    time.Time
+}
+type sampleCache map[sampleWindow][]store.MetricSample
 
 // ComputeNodeUsageInWindow calculates exact byte sums for a single node inside a period window,
 // splitting any boundary-crossing samples with byte conservation (PRD §5.2 item 2).
@@ -297,15 +315,34 @@ func (e *SamplingEngine) ComputeNodeUsageInWindow(
 	spec period.Spec,
 	targetPeriodKey string,
 ) (egressBytes, ingressBytes int64, spans []period.IntervalSpan, err error) {
-	// Fetch slightly wider range so boundary-crossing samples are always included.
-	allSamples, err := e.repo.ListMetricSamples(ctx, ownerID, nodeKey, time.Time{}, time.Time{})
+	loc, err := spec.Validate()
 	if err != nil {
 		return 0, 0, nil, err
+	}
+	anchor, err := time.ParseInLocation("2006-01-02", targetPeriodKey, loc)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	win, err := period.WindowAt(spec, anchor)
+	if err != nil || win.PeriodKey != targetPeriodKey {
+		return 0, 0, nil, fmt.Errorf("invalid sample window %s", targetPeriodKey)
+	}
+	cache, _ := ctx.Value(sampleCacheKey{}).(sampleCache)
+	key := sampleWindow{ownerID, nodeKey, win.StartUtc, win.EndUtc}
+	allSamples, ok := cache[key]
+	if !ok {
+		allSamples, err = e.repo.ListMetricSamples(ctx, ownerID, nodeKey, win.StartUtc, win.EndUtc)
+		if err != nil {
+			return 0, 0, nil, err
+		}
+		if cache != nil {
+			cache[key] = allSamples
+		}
 	}
 	for _, sm := range allSamples {
 		allocs, sErr := period.SplitInterval(spec, sm.IntervalStart, sm.IntervalEnd, sm.Bytes)
 		if sErr != nil {
-			continue
+			return 0, 0, nil, sErr
 		}
 		for _, al := range allocs {
 			if al.Window.PeriodKey != targetPeriodKey {

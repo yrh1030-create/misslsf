@@ -11,6 +11,7 @@ import (
 
 // Store is a thread-safe in-memory Repository implementation used in tests and local dev.
 type Store struct {
+	usageDocs          map[string][]byte
 	mu                 sync.RWMutex
 	accounts           map[string]store.Account
 	pairings           map[string]store.PairingSession
@@ -42,6 +43,7 @@ type Store struct {
 
 func New() *Store {
 	return &Store{
+		usageDocs:          map[string][]byte{},
 		accounts:           make(map[string]store.Account),
 		pairings:           make(map[string]store.PairingSession),
 		devices:            make(map[string]store.PairedDevice),

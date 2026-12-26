@@ -95,7 +95,10 @@ func (e *MemberEngine) GetMigrationInventory(ctx context.Context, ownerID string
 
 	// Usage per grant in current period + unassigned bytes
 	win, _ := period.WindowAt(period.Spec{ResetDay: 1, Timezone: period.DefaultGCPTimezone}, now)
-	usageRecs, _ := e.repo.ListPeerUsageRecords(ctx, ownerID, win.StartUtc, win.EndUtc)
+	usageRecs, usageErr := e.repo.ListPeerUsageRecords(ctx, ownerID, win.StartUtc, win.EndUtc)
+	if usageErr != nil {
+		return apiv1.MigrationInventoryResponse{}, usageErr
+	}
 	grantTx := make(map[string]int64)
 	grantRx := make(map[string]int64)
 	knownGrant := make(map[string]bool, len(grants))

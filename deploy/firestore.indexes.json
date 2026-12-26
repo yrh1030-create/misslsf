@@ -61,5 +61,9 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    {"collectionGroup": "peer_usage_hours", "fieldPath": "records", "indexes": []},
+    {"collectionGroup": "peer_usage_keys", "fieldPath": "values", "indexes": []},
+    {"collectionGroup": "peer_usage_buckets", "fieldPath": "records", "indexes": []}
+  ]
 }

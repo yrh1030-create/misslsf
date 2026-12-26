@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	multiSourceWindow       = 10 * time.Minute
-	multiSourceMinDistinct  = 4
+	multiSourceWindow      = 10 * time.Minute
+	multiSourceMinDistinct = 4
 )
 
 // Store persists peer counter baselines, offline unsent usage deltas, and cached desired peers in SQLite.
@@ -124,7 +124,11 @@ func (s *Store) RecordSnapshot(dump wghelper.ServerDump, finalForPubKey string) 
 
 	now := s.nowFunc()
 	s.rotateSaltLocked(now)
-
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var observed []apiv1.AgentObservedPeer
 	for _, p := range dump.Peers {
 		fp, err := wireguard.ShortFingerprint(p.PublicKey)
@@ -151,12 +155,12 @@ func (s *Store) RecordSnapshot(dump wghelper.ServerDump, finalForPubKey string) 
 
 		var prevEpoch string
 		var segID, seq, lastRx, lastTx int64
-		row := s.db.QueryRow(`SELECT iface_epoch, segment_id, seq, last_rx, last_tx FROM peer_baselines WHERE public_key = ?`, p.PublicKey)
+		row := tx.QueryRow(`SELECT iface_epoch, segment_id, seq, last_rx, last_tx FROM peer_baselines WHERE public_key = ?`, p.PublicKey)
 		scanErr := row.Scan(&prevEpoch, &segID, &seq, &lastRx, &lastTx)
 
 		if scanErr == sql.ErrNoRows {
 			// First observation establishes baseline — never fabricate historical deltas (PRD §4.4)
-			_, err = s.db.Exec(`INSERT INTO peer_baselines(public_key, fingerprint, iface_epoch, segment_id, seq, last_rx, last_tx, tracking_start_utc) VALUES(?,?,?,?,?,?,?,?)`,
+			_, err = tx.Exec(`INSERT INTO peer_baselines(public_key, fingerprint, iface_epoch, segment_id, seq, last_rx, last_tx, tracking_start_utc) VALUES(?,?,?,?,?,?,?,?)`,
 				p.PublicKey, fp, s.ifaceEpoch, 1, 0, p.TransferRx, p.TransferTx, now.Format(time.RFC3339))
 			if err != nil {
 				return nil, err
@@ -167,8 +171,9 @@ func (s *Store) RecordSnapshot(dump wghelper.ServerDump, finalForPubKey string) 
 		}
 
 		var deltaRx, deltaTx int64
-		if prevEpoch != s.ifaceEpoch || p.TransferRx < lastRx || p.TransferTx < lastTx {
-			// Interface restart or counter regression -> start new segment, take current value as new delta (never negative!)
+		// A process restart alone does not reset kernel counters.
+		if p.TransferRx < lastRx || p.TransferTx < lastTx {
+			// Kernel counter regression -> start new segment, take current value as new delta (never negative!)
 			segID++
 			seq = 1
 			deltaRx = max64(0, p.TransferRx)
@@ -179,7 +184,7 @@ func (s *Store) RecordSnapshot(dump wghelper.ServerDump, finalForPubKey string) 
 			deltaTx = p.TransferTx - lastTx
 		}
 
-		_, err = s.db.Exec(`UPDATE peer_baselines SET iface_epoch=?, segment_id=?, seq=?, last_rx=?, last_tx=? WHERE public_key=?`,
+		_, err = tx.Exec(`UPDATE peer_baselines SET iface_epoch=?, segment_id=?, seq=?, last_rx=?, last_tx=? WHERE public_key=?`,
 			s.ifaceEpoch, segID, seq, p.TransferRx, p.TransferTx, p.PublicKey)
 		if err != nil {
 			return nil, err
@@ -194,14 +199,14 @@ func (s *Store) RecordSnapshot(dump wghelper.ServerDump, finalForPubKey string) 
 			if isFinal {
 				finalInt = 1
 			}
-			_, err = s.db.Exec(`INSERT INTO pending_deltas(iface_epoch, public_key, fingerprint, segment_id, seq, sampled_at_utc, delta_rx, delta_tx, last_handshake_utc, multi_source_hint, is_final_before_revoke) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			_, err = tx.Exec(`INSERT INTO pending_deltas(iface_epoch, public_key, fingerprint, segment_id, seq, sampled_at_utc, delta_rx, delta_tx, last_handshake_utc, multi_source_hint, is_final_before_revoke) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 				s.ifaceEpoch, p.PublicKey, fp, segID, seq, now.Format(time.RFC3339), deltaRx, deltaTx, hsStr, hintInt, finalInt)
 			if err != nil {
 				return nil, err
 			}
 		}
 	}
-	return observed, nil
+	return observed, tx.Commit()
 }
 
 // PeekPendingDeltas returns up to limit buffered deltas awaiting control-plane upload.
@@ -317,4 +322,13 @@ func max64(a, b int64) int64 {
 		return a
 	}
 	return b
+}
+
+// QueueStats does not expose public keys or addresses.
+func (s *Store) QueueStats() (apiv1.QueueStats, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var v apiv1.QueueStats
+	err := s.db.QueryRow("SELECT count(*),coalesce(min(sampled_at_utc),'') FROM pending_deltas").Scan(&v.Pending, &v.Oldest)
+	return v, err
 }

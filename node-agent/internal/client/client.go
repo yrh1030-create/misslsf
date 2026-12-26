@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,10 +59,14 @@ func Register(ctx context.Context, endpoint string, req apiv1.AgentRegisterReque
 }
 
 // PollSync fetches desired peer configuration with ETag caching (returns changed=false on 304 Not Modified).
-func (c *Client) PollSync(ctx context.Context) (resp apiv1.AgentSyncResponse, changed bool, err error) {
+func (c *Client) PollSync(ctx context.Context, stats ...apiv1.QueueStats) (resp apiv1.AgentSyncResponse, changed bool, err error) {
 	httpReq, err := c.signedRequest(ctx, http.MethodGet, "/agent/v1/sync", nil)
 	if err != nil {
 		return apiv1.AgentSyncResponse{}, false, err
+	}
+	if len(stats) > 0 {
+		raw, _ := json.Marshal(stats[0])
+		httpReq.Header.Set("X-Misslsf-Queue", string(raw))
 	}
 	if c.lastETag != "" {
 		httpReq.Header.Set("If-None-Match", c.lastETag)
@@ -107,6 +112,20 @@ func (c *Client) SendAck(ctx context.Context, req apiv1.AgentAckRequest) error {
 	return nil
 }
 
+type UploadError struct {
+	Status     int
+	RetryAfter time.Time
+}
+
+func (e *UploadError) Error() string { return fmt.Sprintf("HTTP %d", e.Status) }
+func retryAfter(s string, now time.Time) time.Time {
+	if seconds, err := strconv.ParseUint(s, 10, 32); err == nil {
+		return now.Add(time.Duration(seconds) * time.Second)
+	}
+	t, _ := http.ParseTime(s)
+	return t
+}
+
 func (c *Client) SendUsage(ctx context.Context, req apiv1.AgentUsageReportRequest) error {
 	raw, _ := json.Marshal(req)
 	httpReq, err := c.signedRequest(ctx, http.MethodPost, "/agent/v1/usage", raw)
@@ -118,9 +137,12 @@ func (c *Client) SendUsage(ctx context.Context, req apiv1.AgentUsageReportReques
 		return err
 	}
 	defer httpResp.Body.Close()
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		msg, _ := io.ReadAll(io.LimitReader(httpResp.Body, 4096))
-		return fmt.Errorf("usage HTTP %d: %s", httpResp.StatusCode, strings.TrimSpace(string(msg)))
+	if httpResp.StatusCode != http.StatusOK {
+		return &UploadError{httpResp.StatusCode, retryAfter(httpResp.Header.Get("Retry-After"), time.Now())}
+	}
+	var ack struct{ Status string }
+	if err := json.NewDecoder(io.LimitReader(httpResp.Body, 4096)).Decode(&ack); err != nil || ack.Status != "ok" {
+		return fmt.Errorf("unconfirmed usage response")
 	}
 	return nil
 }

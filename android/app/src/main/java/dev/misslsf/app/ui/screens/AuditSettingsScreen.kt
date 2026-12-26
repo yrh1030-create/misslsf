@@ -95,6 +95,37 @@ fun AuditSettingsScreen(
         // V1.1 §4.3 (B10, B16): Unified Granular Service Health (identical source of truth as Home!)
         val uh = state.unifiedHealth
         IOSGroupedSection(
+            header = "版本与上报",
+            footer = "显示最近一次同步结果。积压为节点本地待传条数，旧版未提供的数据标为未知。"
+        ) {
+            IOSRow(title = "Android", value = dev.misslsf.app.BuildConfig.VERSION_NAME,
+                icon = Icons.Rounded.PhoneAndroid, iconBg = c.blue)
+            IOSDivider(startIndent = 58.dp)
+            IOSRow(title = "云端服务", value = uh?.apiVersion.orEmpty().ifBlank { "未知" },
+                icon = Icons.Rounded.Cloud, iconBg = c.blue)
+            uh?.nodes?.sortedBy { it.zone }?.forEach { n ->
+                val region = when (n.zone.substringBeforeLast("-")) {
+                    "us-west1" -> "俄勒冈"
+                    "asia-northeast1" -> "东京"
+                    else -> n.zone.ifBlank { n.alias.ifBlank { "未知区域" } }
+                }
+                IOSDivider(startIndent = 58.dp)
+                IOSRow(title = "$region · ${n.alias.ifBlank { n.zone }}",
+                    value = n.agentVersion.ifBlank { "未知" },
+                    subtitle = "上报 " + (n.lastUsageAtUtc.takeIf { it.isNotBlank() }?.let { shortUtcIOS(it) } ?: "未知"),
+                    icon = Icons.Rounded.Dns, iconBg = if (n.agentStatus == "offline") c.red else c.blue)
+                val issue = when {
+                    n.agentStatus == "offline" -> "节点离线"
+                    n.uploadError.isNotBlank() -> n.uploadError
+                    n.pendingDeltas == null -> "未知"
+                    else -> "未报告异常"
+                }
+                IOSRow(title = "待传 " + (n.pendingDeltas?.let { "$it 条" } ?: "未知"),
+                    subtitle = n.oldestPendingUtc.takeIf { it.isNotBlank() }?.let { "最早 ${shortUtcIOS(it)}" } ?: n.reason,
+                    value = issue, valueColor = if (n.uploadError.isNotBlank()) c.red else c.secondaryLabel)
+            }
+        }
+        IOSGroupedSection(
             header = "云端服务分项健康度（与首页统一口径）",
             footer = uh?.protectionSummary?.ifBlank { "点击右上角刷新同步最新健康状态" } ?: "点击右上角刷新同步分项健康度"
         ) {

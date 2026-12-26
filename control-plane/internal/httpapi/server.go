@@ -202,7 +202,11 @@ func (s *Server) withDeviceAuth(next authedHandler) http.HandlerFunc {
 
 func (s *Server) withAgentAuth(next agentHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		body, err := io.ReadAll(io.LimitReader(r.Body, (2<<20)+1))
+		if len(body) > 2<<20 {
+			writeError(w, 413, "BODY_TOO_LARGE", "request exceeds 2 MiB")
+			return
+		}
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "BAD_BODY", "failed to read body")
 			return
@@ -555,11 +559,19 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, claims 
 		if nd.NetworkTier != "STANDARD" {
 			hasPremiumOrUnknown = true
 		}
-		eg, ig, _, _ := s.sampling.ComputeNodeUsageInWindow(r.Context(), claims.OwnerID, nd.NodeKey, spec, win.PeriodKey)
+		eg, ig, _, usageErr := s.sampling.ComputeNodeUsageInWindow(r.Context(), claims.OwnerID, nd.NodeKey, spec, win.PeriodKey)
+		if usageErr != nil {
+			writeError(w, 503, "METRICS_UNAVAILABLE", "retry")
+			return
+		}
 		uniqueEg += eg
 		uniqueIg += ig
 
-		todaySamples, _ := s.repo.ListMetricSamples(r.Context(), claims.OwnerID, nd.NodeKey, todayStartUtc, now)
+		todaySamples, listErr := s.repo.ListMetricSamples(r.Context(), claims.OwnerID, nd.NodeKey, todayStartUtc, now)
+		if listErr != nil {
+			writeError(w, 503, "METRICS_UNAVAILABLE", "retry")
+			return
+		}
 		var nTodayEg, nTodayIg int64
 		for _, sm := range todaySamples {
 			if sm.MetricType == "egress" {
@@ -641,7 +653,11 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request, claims 
 	win, _ := period.WindowAt(spec, now)
 	out := make([]apiv1.NodeSummary, 0, len(nodes))
 	for _, nd := range nodes {
-		eg, ig, _, _ := s.sampling.ComputeNodeUsageInWindow(r.Context(), claims.OwnerID, nd.NodeKey, spec, win.PeriodKey)
+		eg, ig, _, usageErr := s.sampling.ComputeNodeUsageInWindow(r.Context(), claims.OwnerID, nd.NodeKey, spec, win.PeriodKey)
+		if usageErr != nil {
+			writeError(w, 503, "METRICS_UNAVAILABLE", "retry")
+			return
+		}
 		out = append(out, s.toNodeSummary(r.Context(), nd, eg, ig, 0, 0, now))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
@@ -657,7 +673,11 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request, claims
 	now := s.nowFunc()
 	spec := period.Spec{ResetDay: 1, Timezone: period.DefaultGCPTimezone}
 	win, _ := period.WindowAt(spec, now)
-	eg, ig, _, _ := s.sampling.ComputeNodeUsageInWindow(r.Context(), claims.OwnerID, nd.NodeKey, spec, win.PeriodKey)
+	eg, ig, _, usageErr := s.sampling.ComputeNodeUsageInWindow(r.Context(), claims.OwnerID, nd.NodeKey, spec, win.PeriodKey)
+	if usageErr != nil {
+		writeError(w, 503, "METRICS_UNAVAILABLE", "retry")
+		return
+	}
 	actions, _ := s.repo.ListPowerActions(r.Context(), claims.OwnerID, 30)
 	nodeActs := make([]apiv1.ActionRecord, 0)
 	for _, a := range actions {
@@ -1099,12 +1119,28 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAgentSync(w http.ResponseWriter, r *http.Request, ag store.NodeAgent, _ []byte) {
+	now := s.nowFunc()
+	prevFailure := ag.UploadError
+	if raw := r.Header.Get("X-Misslsf-Queue"); raw != "" && len(raw) <= 160 {
+		var stats apiv1.QueueStats
+		if json.Unmarshal([]byte(raw), &stats) == nil && stats.Pending >= 0 {
+			ag.QueueAt = now
+			ag.PendingDeltas = &stats.Pending
+			ag.UploadError = stats.Failure
+			ag.OldestPendingUtc = stats.Oldest
+		}
+	}
 	// Lightweight revision check to minimize bandwidth & Firestore churn on 10s polls
 	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" {
 		expected := fmt.Sprintf(`"rev-%d"`, ag.ConfigRevision)
 		if inm == expected {
-			ag.LastHeartbeatAt = s.nowFunc()
-			_ = s.repo.SaveNodeAgent(r.Context(), ag)
+			if now.Sub(ag.LastHeartbeatAt) >= time.Minute || ag.UploadError != prevFailure {
+				ag.LastHeartbeatAt = now
+				if err := s.repo.SaveNodeAgent(r.Context(), ag); err != nil {
+					writeError(w, 503, "HEARTBEAT_FAILED", "retry")
+					return
+				}
+			}
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -1329,17 +1365,49 @@ func (s *Server) handleCronTick(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.nowFunc()
 	processed := 0
+	minute := now.UTC().Truncate(time.Minute)
+	if at, err := time.Parse(time.RFC3339, r.Header.Get("X-CloudScheduler-ScheduleTime")); err == nil && !at.After(now.Add(time.Minute)) {
+		minute = at.UTC().Truncate(time.Minute)
+	}
 	for _, acc := range accounts {
-		_ = s.sampling.PollAccount(r.Context(), acc.OwnerID)
-		_ = s.policies.EvaluateAccount(r.Context(), acc.OwnerID)
-		if err := s.members.CleanupRegistrations(r.Context(), acc.OwnerID); err != nil {
-			log.Printf("registration cleanup failed: %v", err)
+		claimed := false
+		err := s.repo.UsageTransaction(r.Context(), acc.OwnerID, func(tx store.UsageTx) error {
+			claimed = false
+			var prev struct{ Minute time.Time }
+			if _, err := tx.Read("maintenance", "tick", &prev); err != nil {
+				return err
+			}
+			if !minute.After(prev.Minute) {
+				return nil
+			}
+			prev.Minute = minute
+			tx.Put("maintenance", "tick", prev)
+			claimed = true
+			return nil
+		})
+		if err != nil {
+			log.Printf("tick claim failed: %v", err)
+			continue
+		}
+		if !claimed {
+			continue
+		}
+		for _, op := range []struct {
+			name string
+			fn   func(context.Context, string) error
+		}{
+			{"sampling", s.sampling.PollAccount}, {"policies", s.policies.EvaluateAccount}, {"quotas", s.members.DrainQuotas}, {"registration cleanup", s.members.CleanupRegistrations}} {
+			if err := op.fn(r.Context(), acc.OwnerID); err != nil {
+				log.Printf("tick %s failed: %v", op.name, err)
+			}
 		}
 		processed++
 	}
 	// Daily retention cleanup once per day at 03:00 UTC
-	if now.Hour() == 3 && now.Minute() == 0 {
-		_, _ = s.repo.PruneMetricSamplesBefore(r.Context(), now.AddDate(0, 0, -engine.RetentionDays))
+	if processed > 0 && now.Hour() == 3 && now.Minute() == 0 {
+		if _, err := s.repo.PruneMetricSamplesBefore(r.Context(), now.AddDate(0, 0, -engine.RetentionDays)); err != nil {
+			log.Printf("metric cleanup failed: %v", err)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":    "ok",
