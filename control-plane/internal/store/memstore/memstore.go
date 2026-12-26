@@ -2,6 +2,7 @@ package memstore
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 // Store is a thread-safe in-memory Repository implementation used in tests and local dev.
 type Store struct {
 	usageDocs          map[string][]byte
+	nowFunc            func() time.Time
 	mu                 sync.RWMutex
 	accounts           map[string]store.Account
 	pairings           map[string]store.PairingSession
@@ -44,6 +46,7 @@ type Store struct {
 func New() *Store {
 	return &Store{
 		usageDocs:          map[string][]byte{},
+		nowFunc:            func() time.Time { return time.Now().UTC() },
 		accounts:           make(map[string]store.Account),
 		pairings:           make(map[string]store.PairingSession),
 		devices:            make(map[string]store.PairedDevice),
@@ -245,18 +248,70 @@ func (s *Store) DeleteNode(_ context.Context, ownerID, nodeKey string) error {
 	return nil
 }
 
-func (s *Store) PutMetricSamples(_ context.Context, samples []store.MetricSample) (int, error) {
+func (s *Store) WithClock(fn func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fn != nil {
+		s.nowFunc = fn
+	}
+}
+
+func (s *Store) PutMetricSamples(ctx context.Context, samples []store.MetricSample) (int, error) {
+	if len(samples) == 0 {
+		return 0, nil
+	}
+	s.mu.RLock()
+	clockFn := s.nowFunc
+	s.mu.RUnlock()
+	now := store.MetricWriteNow(ctx, clockFn)
+	lateCutoff := now.UTC().Truncate(time.Hour).Add(-store.MetricClosedGrace + time.Hour)
+
+	// Generate random invalidation tokens outside the critical section.
+	lateTokens := make(map[string]string)
+	for _, sm := range samples {
+		if sm.IntervalStart.UTC().Truncate(time.Hour).Before(lateCutoff) {
+			if _, ok := lateTokens[sm.OwnerID]; !ok {
+				lateTokens[sm.OwnerID] = store.NewMetaToken()
+			}
+		}
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	inserted := 0
+	lateOwners := make(map[string]bool)
 	for _, sm := range samples {
 		k := key2(sm.OwnerID, sm.DedupKey)
 		if _, exists := s.samples[k]; !exists {
 			s.samples[k] = sm
 			inserted++
+			if sm.IntervalStart.UTC().Truncate(time.Hour).Before(lateCutoff) {
+				lateOwners[sm.OwnerID] = true
+			}
 		}
 	}
+	for ownerID := range lateOwners {
+		raw, _ := json.Marshal(store.UsageMetaToken{
+			Token: lateTokens[ownerID],
+			At:    now.UTC(),
+		})
+		s.usageDocs[key3(ownerID, store.UsageMetaCollection, store.MetricLateDocID)] = raw
+	}
 	return inserted, nil
+}
+
+func (s *Store) GetMetricLateToken(_ context.Context, ownerID string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	raw, ok := s.usageDocs[key3(ownerID, store.UsageMetaCollection, store.MetricLateDocID)]
+	if !ok {
+		return "", nil
+	}
+	var meta store.UsageMetaToken
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return "", err
+	}
+	return meta.Token, nil
 }
 
 func (s *Store) ListMetricSamples(_ context.Context, ownerID, nodeKey string, startUtc, endUtc time.Time) ([]store.MetricSample, error) {

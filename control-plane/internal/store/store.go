@@ -2,9 +2,61 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"time"
 )
+
+const (
+	UsageMetaCollection = "usage_meta"
+	MetricLateDocID     = "metric_late"
+	MetricClosedGrace   = 2 * time.Hour
+)
+
+// UsageMetaToken records a random invalidation token updated transactionally when late data arrives.
+type UsageMetaToken struct {
+	Token string    `firestore:"token" json:"token"`
+	At    time.Time `firestore:"at" json:"at"`
+}
+
+var metaTokenFallbackSeq atomic.Uint64
+
+// NewMetaToken generates a random 128-bit hex token for usage_meta invalidation docs.
+// Must be called outside retryable transaction callbacks.
+func NewMetaToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("tok-%d-%d", time.Now().UTC().UnixNano(), metaTokenFallbackSeq.Add(1))
+}
+
+type metricWriteNowKey struct{}
+
+// WithMetricWriteNow overrides the wall clock used by PutMetricSamples when deciding
+// whether newly inserted samples fall into the late/closed-hour window.
+func WithMetricWriteNow(ctx context.Context, now time.Time) context.Context {
+	if now.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, metricWriteNowKey{}, now.UTC())
+}
+
+// MetricWriteNow resolves the reference time for PutMetricSamples late-write checks.
+func MetricWriteNow(ctx context.Context, fallback func() time.Time) time.Time {
+	if ctx != nil {
+		if t, ok := ctx.Value(metricWriteNowKey{}).(time.Time); ok && !t.IsZero() {
+			return t.UTC()
+		}
+	}
+	if fallback != nil {
+		return fallback().UTC()
+	}
+	return time.Now().UTC()
+}
 
 var (
 	ErrNotFound        = errors.New("record not found")
@@ -45,6 +97,7 @@ type Repository interface {
 	// Metric Samples (deduplicated)
 	PutMetricSamples(ctx context.Context, samples []MetricSample) (inserted int, err error)
 	ListMetricSamples(ctx context.Context, ownerID, nodeKey string, startUtc, endUtc time.Time) ([]MetricSample, error)
+	GetMetricLateToken(ctx context.Context, ownerID string) (string, error)
 	PruneMetricSamplesBefore(ctx context.Context, cutoffUtc time.Time) (int, error)
 
 	// Policies & Periods

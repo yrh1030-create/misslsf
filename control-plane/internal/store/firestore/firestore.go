@@ -21,7 +21,8 @@ import (
 // Store implements store.Repository backed by Google Cloud Firestore Native Mode.
 // Minute metric samples are merged into hourly bucket documents to stay inside the 20,000 writes/day free tier.
 type Store struct {
-	client *cfirestore.Client
+	client  *cfirestore.Client
+	nowFunc func() time.Time
 }
 
 func New(ctx context.Context, projectID, databaseID string) (*Store, error) {
@@ -35,7 +36,16 @@ func New(ctx context.Context, projectID, databaseID string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init firestore client: %w", err)
 	}
-	return &Store{client: c}, nil
+	return &Store{
+		client:  c,
+		nowFunc: func() time.Time { return time.Now().UTC() },
+	}, nil
+}
+
+func (s *Store) WithClock(fn func() time.Time) {
+	if fn != nil {
+		s.nowFunc = fn
+	}
 }
 
 func (s *Store) Close() error { return s.client.Close() }
@@ -279,6 +289,9 @@ func (s *Store) PutMetricSamples(ctx context.Context, samples []store.MetricSamp
 	if len(samples) == 0 {
 		return 0, nil
 	}
+	now := store.MetricWriteNow(ctx, s.nowFunc)
+	lateCutoff := now.UTC().Truncate(time.Hour).Add(-store.MetricClosedGrace + time.Hour)
+
 	type bucketKey struct {
 		ownerID string
 		nodeKey string
@@ -295,6 +308,13 @@ func (s *Store) PutMetricSamples(ctx context.Context, samples []store.MetricSamp
 	for bk, list := range grouped {
 		docID := fmt.Sprintf("%s_%s", docKey(bk.nodeKey), bk.hour.Format("2006010215"))
 		ref := s.ownerSub(bk.ownerID, "usage_buckets").Doc(docID)
+		isLate := bk.hour.Before(lateCutoff)
+		// Pre-generate invalidation token outside the retryable transaction callback (v1.3.4 §3.2).
+		var lateToken string
+		if isLate {
+			lateToken = store.NewMetaToken()
+		}
+		metaRef := s.ownerSub(bk.ownerID, store.UsageMetaCollection).Doc(store.MetricLateDocID)
 		var committed int
 		err := s.client.RunTransaction(ctx, func(ctx context.Context, tx *cfirestore.Transaction) error {
 			count := 0
@@ -329,7 +349,18 @@ func (s *Store) PutMetricSamples(ctx context.Context, samples []store.MetricSamp
 			if !changed {
 				return nil
 			}
-			return tx.Set(ref, doc)
+			if err := tx.Set(ref, doc); err != nil {
+				return err
+			}
+			if isLate && count > 0 {
+				if err := tx.Set(metaRef, store.UsageMetaToken{
+					Token: lateToken,
+					At:    now.UTC(),
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			return inserted, err
@@ -337,6 +368,21 @@ func (s *Store) PutMetricSamples(ctx context.Context, samples []store.MetricSamp
 		inserted += committed
 	}
 	return inserted, nil
+}
+
+func (s *Store) GetMetricLateToken(ctx context.Context, ownerID string) (string, error) {
+	snap, err := s.ownerSub(ownerID, store.UsageMetaCollection).Doc(store.MetricLateDocID).Get(ctx)
+	if err != nil {
+		if isNotFound(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	var meta store.UsageMetaToken
+	if err := snap.DataTo(&meta); err != nil {
+		return "", err
+	}
+	return meta.Token, nil
 }
 
 func (s *Store) ListMetricSamples(ctx context.Context, ownerID, nodeKey string, startUtc, endUtc time.Time) ([]store.MetricSample, error) {
@@ -348,7 +394,7 @@ func (s *Store) ListMetricSamples(ctx context.Context, ownerID, nodeKey string, 
 		q = q.Where("bucketHour", ">=", startUtc.UTC().Add(-time.Hour).Truncate(time.Hour))
 	}
 	if !endUtc.IsZero() {
-		q = q.Where("bucketHour", "<=", endUtc.UTC().Truncate(time.Hour))
+		q = q.Where("bucketHour", "<=", endUtc.UTC().Add(-time.Nanosecond).Truncate(time.Hour))
 	}
 	it := q.Documents(ctx)
 	var out []store.MetricSample

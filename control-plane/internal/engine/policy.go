@@ -549,6 +549,7 @@ func (e *PolicyEngine) EvaluateAccount(ctx context.Context, ownerID string) erro
 
 	var failures []error
 	ctx = context.WithValue(ctx, sampleCacheKey{}, sampleCache{})
+	ctx = e.sampling.WithRequestCache(ctx)
 	// Track which locks remain valid across all policies
 	for _, p := range policies {
 		if err := e.evaluateSinglePolicy(ctx, ownerID, p, now); err != nil {

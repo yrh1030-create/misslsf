@@ -589,12 +589,14 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, claims 
 	todayLocal := now.In(loc)
 	todayStartUtc := time.Date(todayLocal.Year(), todayLocal.Month(), todayLocal.Day(), 0, 0, 0, 0, loc).UTC()
 
+	reqCtx := s.sampling.WithRequestCache(r.Context())
+
 	nodeDTOs := make([]apiv1.NodeSummary, 0, len(nodes))
 	for _, nd := range nodes {
 		if nd.NetworkTier != "STANDARD" {
 			hasPremiumOrUnknown = true
 		}
-		eg, ig, _, usageErr := s.sampling.ComputeNodeUsageInWindow(r.Context(), claims.OwnerID, nd.NodeKey, spec, win.PeriodKey)
+		eg, ig, _, usageErr := s.sampling.ComputeNodeUsageInWindow(reqCtx, claims.OwnerID, nd.NodeKey, spec, win.PeriodKey)
 		if usageErr != nil {
 			writeError(w, 503, "METRICS_UNAVAILABLE", "retry")
 			return
@@ -602,7 +604,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, claims 
 		uniqueEg += eg
 		uniqueIg += ig
 
-		todaySamples, listErr := s.sampling.ListMetricSamplesCached(r.Context(), claims.OwnerID, nd.NodeKey, todayStartUtc, now)
+		todaySamples, listErr := s.sampling.ListMetricSamplesCached(reqCtx, claims.OwnerID, nd.NodeKey, todayStartUtc, now)
 		if listErr != nil {
 			writeError(w, 503, "METRICS_UNAVAILABLE", "retry")
 			return
@@ -620,12 +622,12 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, claims 
 		if nd.LastSampleAt.After(lastSample) {
 			lastSample = nd.LastSampleAt
 		}
-		nodeDTOs = append(nodeDTOs, s.toNodeSummary(r.Context(), nd, eg, ig, nTodayEg, nTodayIg, now))
+		nodeDTOs = append(nodeDTOs, s.toNodeSummary(reqCtx, nd, eg, ig, nTodayEg, nTodayIg, now))
 	}
 
 	policyDTOs := make([]apiv1.PolicyDTO, 0, len(policies))
 	for _, p := range policies {
-		policyDTOs = append(policyDTOs, s.toPolicyDTO(r.Context(), claims.OwnerID, p, now))
+		policyDTOs = append(policyDTOs, s.toPolicyDTO(reqCtx, claims.OwnerID, p, now))
 	}
 
 	// Protection status from cloud tick heartbeat (>5 min = unknown)
@@ -644,8 +646,12 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, claims 
 		}
 	}
 
-	// Aggregate daily chart across unique nodes
-	dailyTrends, _ := s.sampling.BuildTrends(r.Context(), claims.OwnerID, "", "day", spec.Timezone)
+	// Aggregate daily chart across unique bound nodes (reusing loaded nodes & request cache)
+	dailyTrends, trendErr := s.sampling.BuildTrendsForNodes(reqCtx, claims.OwnerID, nodes, "", "day", spec.Timezone)
+	if trendErr != nil {
+		writeError(w, http.StatusServiceUnavailable, "METRICS_UNAVAILABLE", "retry")
+		return
+	}
 
 	resp := apiv1.DashboardResponse{
 		ProjectID:           acc.ProjectID,

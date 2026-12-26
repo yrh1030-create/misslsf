@@ -33,25 +33,107 @@ type closedHourKey struct {
 	hourUnix int64
 }
 
+type gapFlightKey struct {
+	ownerID   string
+	nodeKey   string
+	startUnix int64
+	endUnix   int64
+	token     string
+	gen       uint64
+}
+
+type gapFlightCall struct {
+	done    chan struct{}
+	samples []store.MetricSample
+	err     error
+}
+
+// MetricCacheStats reports in-process closed-hour cache activity for diagnostics and tests.
+type MetricCacheStats struct {
+	GapRebuilds        int64
+	GapCoalesced       int64
+	TokenInvalidations int64
+	CachedClosedHours  int
+}
+
 // SamplingEngine ingests deduplicated cloud monitoring deltas, backfills history,
 // detects missing/delayed metrics, and builds unique-node & trend aggregations.
 type SamplingEngine struct {
-	repo        store.Repository
-	provider    provider.CloudProvider
-	notifier    *notify.Dispatcher
-	nowFunc     func() time.Time
-	cacheMu     sync.RWMutex
-	closedHours map[closedHourKey][]store.MetricSample
+	repo               store.Repository
+	provider           provider.CloudProvider
+	notifier           *notify.Dispatcher
+	nowFunc            func() time.Time
+	cacheMu            sync.RWMutex
+	closedHours        map[closedHourKey][]store.MetricSample
+	ownerTokens        map[string]string
+	ownerTokenInit     map[string]bool
+	ownerGen           map[string]uint64
+	retiredTokens      map[string]map[string]struct{}
+	gapRebuilds        int64
+	gapCoalesced       int64
+	tokenInvalidations int64
+	flightMu           sync.Mutex
+	flights            map[gapFlightKey]*gapFlightCall
 }
 
 func NewSamplingEngine(repo store.Repository, prov provider.CloudProvider, notifier *notify.Dispatcher) *SamplingEngine {
 	return &SamplingEngine{
-		repo:        repo,
-		provider:    prov,
-		notifier:    notifier,
-		nowFunc:     func() time.Time { return time.Now().UTC() },
-		closedHours: make(map[closedHourKey][]store.MetricSample),
+		repo:           repo,
+		provider:       prov,
+		notifier:       notifier,
+		nowFunc:        func() time.Time { return time.Now().UTC() },
+		closedHours:    make(map[closedHourKey][]store.MetricSample),
+		ownerTokens:    make(map[string]string),
+		ownerTokenInit: make(map[string]bool),
+		ownerGen:       make(map[string]uint64),
+		retiredTokens:  make(map[string]map[string]struct{}),
+		flights:        make(map[gapFlightKey]*gapFlightCall),
 	}
+}
+
+func (e *SamplingEngine) CacheStats() MetricCacheStats {
+	e.cacheMu.RLock()
+	defer e.cacheMu.RUnlock()
+	return MetricCacheStats{
+		GapRebuilds:        e.gapRebuilds,
+		GapCoalesced:       e.gapCoalesced,
+		TokenInvalidations: e.tokenInvalidations,
+		CachedClosedHours:  len(e.closedHours),
+	}
+}
+
+type requestMetricCacheKey struct{}
+
+type cachedTailRange struct {
+	startUtc time.Time
+	endUtc   time.Time
+	samples  []store.MetricSample
+}
+
+type requestMetricCache struct {
+	mu           sync.Mutex
+	tokens       map[string]string
+	tokenLoaded  map[string]bool
+	openTails    map[string][]cachedTailRange
+	windowSample map[sampleWindow][]store.MetricSample
+}
+
+// WithRequestCache attaches a per-request cache to ctx so multi-query handlers
+// (e.g. handleDashboard, EvaluateAccount) share the metric_late token read and
+// open-tail sample fetches within the same request without stale cross-request state.
+func (e *SamplingEngine) WithRequestCache(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Value(requestMetricCacheKey{}).(*requestMetricCache); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, requestMetricCacheKey{}, &requestMetricCache{
+		tokens:       make(map[string]string),
+		tokenLoaded:  make(map[string]bool),
+		openTails:    make(map[string][]cachedTailRange),
+		windowSample: make(map[sampleWindow][]store.MetricSample),
+	})
 }
 
 func (e *SamplingEngine) WithClock(fn func() time.Time) {
@@ -255,10 +337,13 @@ func (e *SamplingEngine) queryAndStoreWindow(
 		}
 	}
 
-	if _, err := e.repo.PutMetricSamples(ctx, toStore); err != nil {
+	inserted, err := e.repo.PutMetricSamples(store.WithMetricWriteNow(ctx, now), toStore)
+	if err != nil {
 		return err
 	}
-	e.invalidateClosedHours(ownerID, pNodes, toStore, startUtc, endUtc)
+	if inserted > 0 {
+		e.invalidateClosedHours(ownerID, pNodes, toStore, startUtc, endUtc, now)
+	}
 
 	for _, n := range pNodes {
 		changed := false
@@ -315,18 +400,25 @@ func (e *SamplingEngine) queryAndStoreWindow(
 
 // invalidateClosedHours drops any cached closed-hour buckets touched by newly written samples
 // or historical backfills so closed-hour caching never serves stale totals.
-func (e *SamplingEngine) invalidateClosedHours(ownerID string, nodes []store.BoundNode, written []store.MetricSample, startUtc, endUtc time.Time) {
+func (e *SamplingEngine) invalidateClosedHours(ownerID string, nodes []store.BoundNode, written []store.MetricSample, startUtc, endUtc, now time.Time) {
 	if len(written) == 0 && (startUtc.IsZero() || endUtc.IsZero()) {
 		return
 	}
+	lateCutoff := now.UTC().Truncate(time.Hour).Add(-ClosedHourGrace + time.Hour)
+	touchedClosed := false
+
 	e.cacheMu.Lock()
 	defer e.cacheMu.Unlock()
-	if len(e.closedHours) == 0 {
-		return
-	}
 	for _, sm := range written {
-		hr := sm.IntervalStart.UTC().Truncate(time.Hour).Unix()
-		delete(e.closedHours, closedHourKey{ownerID: sm.OwnerID, nodeKey: sm.NodeKey, hourUnix: hr})
+		hr := sm.IntervalStart.UTC().Truncate(time.Hour)
+		if hr.Before(lateCutoff) {
+			touchedClosed = true
+		}
+		k := closedHourKey{ownerID: sm.OwnerID, nodeKey: sm.NodeKey, hourUnix: hr.Unix()}
+		if _, ok := e.closedHours[k]; ok {
+			delete(e.closedHours, k)
+			touchedClosed = true
+		}
 	}
 	// If a historical window (e.g. BackfillCurrentMonth) was queried, invalidate any cached hours in that span.
 	if !startUtc.IsZero() && !endUtc.IsZero() && len(written) > 0 {
@@ -334,9 +426,17 @@ func (e *SamplingEngine) invalidateClosedHours(ownerID string, nodes []store.Bou
 		last := endUtc.UTC().Truncate(time.Hour)
 		for _, n := range nodes {
 			for h := first; !h.After(last); h = h.Add(time.Hour) {
-				delete(e.closedHours, closedHourKey{ownerID: ownerID, nodeKey: n.NodeKey, hourUnix: h.Unix()})
+				k := closedHourKey{ownerID: ownerID, nodeKey: n.NodeKey, hourUnix: h.Unix()}
+				if _, ok := e.closedHours[k]; ok {
+					delete(e.closedHours, k)
+					touchedClosed = true
+				}
 			}
 		}
+	}
+	if touchedClosed {
+		// Prevent any in-flight closed-gap rebuild that started before this write from re-populating stale data.
+		e.ownerGen[ownerID]++
 	}
 }
 
@@ -359,9 +459,286 @@ func sampleDedupKey(sm store.MetricSample) string {
 	return fmt.Sprintf("%s|%s|%s|%d|%d|%d", sm.NodeKey, sm.MetricType, sm.LabelsHash, sm.IntervalStart.UTC().Unix(), sm.IntervalEnd.UTC().Unix(), sm.Bytes)
 }
 
+type hourRange struct {
+	start time.Time
+	end   time.Time
+}
+
+func (e *SamplingEngine) getMetricLateToken(ctx context.Context, ownerID string) (string, error) {
+	if rc, ok := ctx.Value(requestMetricCacheKey{}).(*requestMetricCache); ok && rc != nil {
+		rc.mu.Lock()
+		if rc.tokenLoaded[ownerID] {
+			tok := rc.tokens[ownerID]
+			rc.mu.Unlock()
+			return tok, nil
+		}
+		rc.mu.Unlock()
+		tok, err := e.repo.GetMetricLateToken(ctx, ownerID)
+		if err != nil {
+			return "", err
+		}
+		rc.mu.Lock()
+		rc.tokens[ownerID] = tok
+		rc.tokenLoaded[ownerID] = true
+		rc.mu.Unlock()
+		return tok, nil
+	}
+	return e.repo.GetMetricLateToken(ctx, ownerID)
+}
+
+func (e *SamplingEngine) listOpenTail(ctx context.Context, ownerID, nodeKey string, startUtc, endUtc time.Time) ([]store.MetricSample, error) {
+	if rc, ok := ctx.Value(requestMetricCacheKey{}).(*requestMetricCache); ok && rc != nil {
+		rk := ownerID + "|" + nodeKey
+		rc.mu.Lock()
+		for _, entry := range rc.openTails[rk] {
+			if !entry.startUtc.After(startUtc) && !entry.endUtc.Before(endUtc) {
+				cp := make([]store.MetricSample, len(entry.samples))
+				copy(cp, entry.samples)
+				rc.mu.Unlock()
+				return cp, nil
+			}
+		}
+		rc.mu.Unlock()
+
+		tail, err := e.repo.ListMetricSamples(ctx, ownerID, nodeKey, startUtc, endUtc)
+		if err != nil {
+			return nil, err
+		}
+		cp := make([]store.MetricSample, len(tail))
+		copy(cp, tail)
+		rc.mu.Lock()
+		rc.openTails[rk] = append(rc.openTails[rk], cachedTailRange{
+			startUtc: startUtc,
+			endUtc:   endUtc,
+			samples:  cp,
+		})
+		rc.mu.Unlock()
+		return tail, nil
+	}
+	return e.repo.ListMetricSamples(ctx, ownerID, nodeKey, startUtc, endUtc)
+}
+
+// collectClosedHoursLocked assumes caller holds e.cacheMu (at least RLock).
+func (e *SamplingEngine) collectClosedHoursLocked(ownerID, nodeKey string, firstBucket, lastClosed time.Time) ([]store.MetricSample, []hourRange) {
+	var cached []store.MetricSample
+	var gaps []hourRange
+	for h := firstBucket; !h.After(lastClosed); h = h.Add(time.Hour) {
+		list, ok := e.closedHours[closedHourKey{ownerID: ownerID, nodeKey: nodeKey, hourUnix: h.Unix()}]
+		if ok {
+			cached = append(cached, list...)
+			continue
+		}
+		if len(gaps) > 0 && gaps[len(gaps)-1].end.Add(time.Hour).Equal(h) {
+			gaps[len(gaps)-1].end = h
+		} else {
+			gaps = append(gaps, hourRange{start: h, end: h})
+		}
+	}
+	return cached, gaps
+}
+
+func (e *SamplingEngine) retireOwnerTokenLocked(ownerID, oldTok string) {
+	retired := e.retiredTokens[ownerID]
+	if retired == nil || len(retired) >= 64 {
+		retired = make(map[string]struct{})
+		e.retiredTokens[ownerID] = retired
+	}
+	retired[oldTok] = struct{}{}
+}
+
+func (e *SamplingEngine) clearOwnerClosedHoursLocked(ownerID string) {
+	for k := range e.closedHours {
+		if k.ownerID == ownerID {
+			delete(e.closedHours, k)
+		}
+	}
+}
+
+// syncOwnerTokenAndPlanGaps ALWAYS reads usage_meta/metric_late BEFORE reading closed-hour data,
+// invalidates the owner's closed-hour cache on token rotation, and prevents a delayed goroutine
+// holding an older token from reverting a newer token.
+func (e *SamplingEngine) syncOwnerTokenAndPlanGaps(
+	ctx context.Context,
+	ownerID, nodeKey string,
+	firstBucket, lastClosed time.Time,
+) (token string, gen uint64, cached []store.MetricSample, gaps []hourRange, err error) {
+	token, err = e.getMetricLateToken(ctx, ownerID)
+	if err != nil {
+		return "", 0, nil, nil, err
+	}
+
+	for attempt := 0; attempt < 4; attempt++ {
+		e.cacheMu.RLock()
+		if e.ownerTokenInit[ownerID] && e.ownerTokens[ownerID] == token {
+			gen = e.ownerGen[ownerID]
+			cached, gaps = e.collectClosedHoursLocked(ownerID, nodeKey, firstBucket, lastClosed)
+			e.cacheMu.RUnlock()
+			return token, gen, cached, gaps, nil
+		}
+		wasInit := e.ownerTokenInit[ownerID]
+		e.cacheMu.RUnlock()
+
+		// If the owner already had a cached token that differs from ours, confirm the live DB token
+		// outside the lock so a slow goroutine with an old token never overwrites a newer token.
+		if wasInit {
+			liveTok, liveErr := e.repo.GetMetricLateToken(ctx, ownerID)
+			if liveErr != nil {
+				return "", 0, nil, nil, liveErr
+			}
+			token = liveTok
+			if rc, ok := ctx.Value(requestMetricCacheKey{}).(*requestMetricCache); ok && rc != nil {
+				rc.mu.Lock()
+				rc.tokens[ownerID] = liveTok
+				rc.tokenLoaded[ownerID] = true
+				rc.mu.Unlock()
+			}
+		}
+
+		e.cacheMu.Lock()
+		if !e.ownerTokenInit[ownerID] {
+			e.ownerTokens[ownerID] = token
+			e.ownerTokenInit[ownerID] = true
+			e.ownerGen[ownerID]++
+		} else if e.ownerTokens[ownerID] != token {
+			if _, alreadyRetired := e.retiredTokens[ownerID][token]; alreadyRetired {
+				e.cacheMu.Unlock()
+				liveTok, liveErr := e.repo.GetMetricLateToken(ctx, ownerID)
+				if liveErr != nil {
+					return "", 0, nil, nil, liveErr
+				}
+				token = liveTok
+				continue
+			}
+			e.retireOwnerTokenLocked(ownerID, e.ownerTokens[ownerID])
+			e.clearOwnerClosedHoursLocked(ownerID)
+			e.ownerTokens[ownerID] = token
+			e.ownerGen[ownerID]++
+			e.tokenInvalidations++
+		}
+		gen = e.ownerGen[ownerID]
+		cached, gaps = e.collectClosedHoursLocked(ownerID, nodeKey, firstBucket, lastClosed)
+		e.cacheMu.Unlock()
+		return token, gen, cached, gaps, nil
+	}
+
+	// Fallback under extreme token churn: bypass cache cleanly by returning entire span as uncached gap.
+	return token, 0, nil, []hourRange{{start: firstBucket, end: lastClosed}}, nil
+}
+
+// fetchClosedGap loads one contiguous missing closed-hour interval [gStart, gEnd] (inclusive),
+// coalescing concurrent rebuilds on the same (ownerID, nodeKey, gap, token, gen) via singleflight.
+// On repo error, nothing is written to the cache.
+func (e *SamplingEngine) fetchClosedGap(
+	ctx context.Context,
+	ownerID, nodeKey string,
+	gStart, gEnd time.Time,
+	token string,
+	gen uint64,
+	now time.Time,
+) ([]store.MetricSample, error) {
+	fk := gapFlightKey{
+		ownerID:   ownerID,
+		nodeKey:   nodeKey,
+		startUnix: gStart.Unix(),
+		endUnix:   gEnd.Unix(),
+		token:     token,
+		gen:       gen,
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		e.flightMu.Lock()
+		if existing, ok := e.flights[fk]; ok {
+			e.flightMu.Unlock()
+			select {
+			case <-existing.done:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			if existing.err != nil {
+				if errors.Is(existing.err, context.Canceled) && ctx.Err() == nil && attempt == 0 {
+					continue
+				}
+				return nil, existing.err
+			}
+			e.cacheMu.Lock()
+			e.gapCoalesced++
+			e.cacheMu.Unlock()
+			cp := make([]store.MetricSample, len(existing.samples))
+			copy(cp, existing.samples)
+			return cp, nil
+		}
+
+		call := &gapFlightCall{done: make(chan struct{})}
+		e.flights[fk] = call
+		e.flightMu.Unlock()
+
+		raw, err := e.repo.ListMetricSamples(ctx, ownerID, nodeKey, gStart, gEnd.Add(time.Hour))
+		var gapSamples []store.MetricSample
+		if err == nil {
+			byHour := make(map[int64][]store.MetricSample)
+			for _, sm := range raw {
+				hr := sm.IntervalStart.UTC().Truncate(time.Hour)
+				if !hr.Before(gStart) && !hr.After(gEnd) {
+					byHour[hr.Unix()] = append(byHour[hr.Unix()], sm)
+					gapSamples = append(gapSamples, sm)
+				}
+			}
+
+			// Populate cache ONLY if the owner's token & generation have not moved since we read the token.
+			// This guarantees old data is NEVER stamped under a newer metric_late token.
+			if gen > 0 {
+				e.cacheMu.Lock()
+				if e.ownerTokenInit[ownerID] && e.ownerTokens[ownerID] == token && e.ownerGen[ownerID] == gen {
+					if len(e.closedHours) > maxCachedClosedHours {
+						cut := now.AddDate(0, 0, -RetentionDays).Truncate(time.Hour).Unix()
+						for k := range e.closedHours {
+							if k.hourUnix < cut {
+								delete(e.closedHours, k)
+							}
+						}
+						if len(e.closedHours) > maxCachedClosedHours {
+							e.closedHours = make(map[closedHourKey][]store.MetricSample)
+						}
+					}
+					for h := gStart; !h.After(gEnd); h = h.Add(time.Hour) {
+						hu := h.Unix()
+						if list, ok := byHour[hu]; ok {
+							cp := make([]store.MetricSample, len(list))
+							copy(cp, list)
+							e.closedHours[closedHourKey{ownerID: ownerID, nodeKey: nodeKey, hourUnix: hu}] = cp
+						} else {
+							e.closedHours[closedHourKey{ownerID: ownerID, nodeKey: nodeKey, hourUnix: hu}] = []store.MetricSample{}
+						}
+					}
+					e.gapRebuilds++
+				}
+				e.cacheMu.Unlock()
+			}
+		}
+
+		call.samples = gapSamples
+		call.err = err
+		close(call.done)
+
+		e.flightMu.Lock()
+		if e.flights[fk] == call {
+			delete(e.flights, fk)
+		}
+		e.flightMu.Unlock()
+
+		if err != nil {
+			return nil, err
+		}
+		cp := make([]store.MetricSample, len(gapSamples))
+		copy(cp, gapSamples)
+		return cp, nil
+	}
+	return nil, ctx.Err()
+}
+
 // ListMetricSamplesCached serves immutable historical hours (< now - ClosedHourGrace) from
-// in-process memory while querying the repository ONLY for the recent open hours (~2-3 buckets).
-// This prevents per-minute policy evaluation from re-reading up to 1,440 hourly Firestore docs/min by month-end.
+// in-process memory while querying the repository ONLY for contiguous missing closed gaps and
+// the recent open hours (~2-3 buckets). Multi-instance late writes are invalidated via usage_meta/metric_late.
 func (e *SamplingEngine) ListMetricSamplesCached(
 	ctx context.Context,
 	ownerID, nodeKey string,
@@ -375,87 +752,53 @@ func (e *SamplingEngine) ListMetricSamplesCached(
 	sealedBefore := now.Truncate(time.Hour).Add(-ClosedHourGrace)
 	// Align closed range to full UTC hours starting 1h before startUtc so boundary-crossing samples are always complete.
 	firstBucket := startUtc.UTC().Add(-time.Hour).Truncate(time.Hour)
-	lastClosed := endUtc.UTC().Truncate(time.Hour)
+	lastClosed := endUtc.UTC().Add(-time.Nanosecond).Truncate(time.Hour)
 	if !lastClosed.Before(sealedBefore) {
 		lastClosed = sealedBefore.Add(-time.Hour)
 	}
 	// Cap cacheable span to RetentionDays+2 to avoid unbounded empty-hour fills on extreme queries.
 	minCacheable := now.AddDate(0, 0, -(RetentionDays + 2)).Truncate(time.Hour)
-	if firstBucket.Before(minCacheable) || firstBucket.After(lastClosed) {
+	if firstBucket.Before(minCacheable) {
 		return e.repo.ListMetricSamples(ctx, ownerID, nodeKey, startUtc, endUtc)
 	}
-
-	// Fast path: check if every closed hour in [firstBucket, lastClosed] is already cached.
-	allCached := true
-	var cached []store.MetricSample
-	e.cacheMu.RLock()
-	for h := firstBucket; !h.After(lastClosed); h = h.Add(time.Hour) {
-		list, ok := e.closedHours[closedHourKey{ownerID: ownerID, nodeKey: nodeKey, hourUnix: h.Unix()}]
-		if !ok {
-			allCached = false
-			break
+	if firstBucket.After(lastClosed) {
+		// Purely open-hour window: still reuse request-scoped open tail if present.
+		tail, err := e.listOpenTail(ctx, ownerID, nodeKey, startUtc, endUtc)
+		if err != nil {
+			return nil, err
 		}
-		cached = append(cached, list...)
-	}
-	e.cacheMu.RUnlock()
-
-	if allCached {
-		var combined []store.MetricSample
-		combined = append(combined, cached...)
-		openStart := lastClosed.Add(time.Hour)
-		if openStart.Before(endUtc) {
-			qStart := openStart
-			if qStart.Before(startUtc) {
-				qStart = startUtc
-			}
-			tail, err := e.repo.ListMetricSamples(ctx, ownerID, nodeKey, qStart, endUtc)
-			if err != nil {
-				return nil, err
-			}
-			combined = append(combined, tail...)
-		}
-		return filterDedupSortSamples(combined, startUtc, endUtc), nil
+		return filterDedupSortSamples(tail, startUtc, endUtc), nil
 	}
 
-	// Cache miss: fetch from firstBucket (exact hour boundary) through endUtc so every hour in [firstBucket, lastClosed] is complete.
-	raw, err := e.repo.ListMetricSamples(ctx, ownerID, nodeKey, firstBucket, endUtc)
+	token, gen, cached, gaps, err := e.syncOwnerTokenAndPlanGaps(ctx, ownerID, nodeKey, firstBucket, lastClosed)
 	if err != nil {
 		return nil, err
 	}
 
-	byHour := make(map[int64][]store.MetricSample)
-	for _, sm := range raw {
-		hr := sm.IntervalStart.UTC().Truncate(time.Hour)
-		if !hr.Before(firstBucket) && !hr.After(lastClosed) {
-			byHour[hr.Unix()] = append(byHour[hr.Unix()], sm)
+	combined := make([]store.MetricSample, 0, len(cached))
+	combined = append(combined, cached...)
+
+	for _, g := range gaps {
+		gapSamples, gErr := e.fetchClosedGap(ctx, ownerID, nodeKey, g.start, g.end, token, gen, now)
+		if gErr != nil {
+			return nil, gErr
 		}
+		combined = append(combined, gapSamples...)
 	}
 
-	e.cacheMu.Lock()
-	if len(e.closedHours) > maxCachedClosedHours {
-		cut := now.AddDate(0, 0, -RetentionDays).Truncate(time.Hour).Unix()
-		for k := range e.closedHours {
-			if k.hourUnix < cut {
-				delete(e.closedHours, k)
-			}
+	openStart := lastClosed.Add(time.Hour)
+	if openStart.Before(endUtc) {
+		qStart := openStart
+		if qStart.Before(startUtc) {
+			qStart = startUtc
 		}
-		if len(e.closedHours) > maxCachedClosedHours {
-			e.closedHours = make(map[closedHourKey][]store.MetricSample)
+		tail, err := e.listOpenTail(ctx, ownerID, nodeKey, qStart, endUtc)
+		if err != nil {
+			return nil, err
 		}
+		combined = append(combined, tail...)
 	}
-	for h := firstBucket; !h.After(lastClosed); h = h.Add(time.Hour) {
-		hu := h.Unix()
-		if list, ok := byHour[hu]; ok {
-			cp := make([]store.MetricSample, len(list))
-			copy(cp, list)
-			e.closedHours[closedHourKey{ownerID: ownerID, nodeKey: nodeKey, hourUnix: hu}] = cp
-		} else {
-			e.closedHours[closedHourKey{ownerID: ownerID, nodeKey: nodeKey, hourUnix: hu}] = []store.MetricSample{}
-		}
-	}
-	e.cacheMu.Unlock()
-
-	return filterDedupSortSamples(raw, startUtc, endUtc), nil
+	return filterDedupSortSamples(combined, startUtc, endUtc), nil
 }
 
 func filterDedupSortSamples(in []store.MetricSample, startUtc, endUtc time.Time) []store.MetricSample {
@@ -509,8 +852,18 @@ func (e *SamplingEngine) ComputeNodeUsageInWindow(
 		return 0, 0, nil, fmt.Errorf("invalid sample window %s", targetPeriodKey)
 	}
 	cache, _ := ctx.Value(sampleCacheKey{}).(sampleCache)
+	rc, _ := ctx.Value(requestMetricCacheKey{}).(*requestMetricCache)
 	key := sampleWindow{ownerID, nodeKey, win.StartUtc, win.EndUtc}
-	allSamples, ok := cache[key]
+	var allSamples []store.MetricSample
+	var ok bool
+	if cache != nil {
+		allSamples, ok = cache[key]
+	}
+	if !ok && rc != nil {
+		rc.mu.Lock()
+		allSamples, ok = rc.windowSample[key]
+		rc.mu.Unlock()
+	}
 	if !ok {
 		allSamples, err = e.ListMetricSamplesCached(ctx, ownerID, nodeKey, win.StartUtc, win.EndUtc)
 		if err != nil {
@@ -518,6 +871,11 @@ func (e *SamplingEngine) ComputeNodeUsageInWindow(
 		}
 		if cache != nil {
 			cache[key] = allSamples
+		}
+		if rc != nil {
+			rc.mu.Lock()
+			rc.windowSample[key] = allSamples
+			rc.mu.Unlock()
 		}
 	}
 	for _, sm := range allSamples {
@@ -545,7 +903,22 @@ func (e *SamplingEngine) ComputeNodeUsageInWindow(
 }
 
 // BuildTrends aggregates node traffic into hour, day, or month buckets with separate Mbps and GB data.
+// When nodeKey == "", it loads currently bound nodes and queries each node through ListMetricSamplesCached
+// so aggregate dashboard trends reuse the closed-hour cache (unbound historical nodes are excluded).
 func (e *SamplingEngine) BuildTrends(ctx context.Context, ownerID, nodeKey, granularity, timezone string) (apiv1.NodeTrendsResponse, error) {
+	if nodeKey == "" {
+		nodes, err := e.repo.ListNodes(ctx, ownerID)
+		if err != nil {
+			return apiv1.NodeTrendsResponse{}, err
+		}
+		return e.BuildTrendsForNodes(ctx, ownerID, nodes, "", granularity, timezone)
+	}
+	return e.BuildTrendsForNodes(ctx, ownerID, nil, nodeKey, granularity, timezone)
+}
+
+// BuildTrendsForNodes aggregates traffic for either a single nodeKey or a caller-provided slice
+// of currently bound nodes (avoiding duplicate ListNodes reads in handleDashboard).
+func (e *SamplingEngine) BuildTrendsForNodes(ctx context.Context, ownerID string, nodes []store.BoundNode, nodeKey, granularity, timezone string) (apiv1.NodeTrendsResponse, error) {
 	now := e.nowFunc()
 	if timezone == "" {
 		timezone = period.DefaultGCPTimezone
@@ -566,9 +939,29 @@ func (e *SamplingEngine) BuildTrends(ctx context.Context, ownerID, nodeKey, gran
 		startUtc = now.AddDate(0, 0, -30)
 	}
 
-	samples, err := e.ListMetricSamplesCached(ctx, ownerID, nodeKey, startUtc, now)
-	if err != nil {
-		return apiv1.NodeTrendsResponse{}, err
+	var samples []store.MetricSample
+	if nodeKey != "" {
+		samples, err = e.ListMetricSamplesCached(ctx, ownerID, nodeKey, startUtc, now)
+		if err != nil {
+			return apiv1.NodeTrendsResponse{}, err
+		}
+	} else {
+		seenNodes := make(map[string]struct{}, len(nodes))
+		for _, nd := range nodes {
+			if nd.NodeKey == "" {
+				continue
+			}
+			if _, dup := seenNodes[nd.NodeKey]; dup {
+				continue
+			}
+			seenNodes[nd.NodeKey] = struct{}{}
+			ns, nErr := e.ListMetricSamplesCached(ctx, ownerID, nd.NodeKey, startUtc, now)
+			if nErr != nil {
+				return apiv1.NodeTrendsResponse{}, nErr
+			}
+			samples = append(samples, ns...)
+		}
+		samples = filterDedupSortSamples(samples, startUtc, now)
 	}
 
 	type bucketAgg struct {
