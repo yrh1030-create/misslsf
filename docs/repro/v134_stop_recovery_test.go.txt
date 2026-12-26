@@ -1,0 +1,136 @@
+// 复现测试，作者 Claude。复制到 control-plane/internal/httpapi/stop_recovery_v134_test.go 后运行：
+//
+//	go test -count=1 -run TestV134Review ./internal/httpapi
+//
+// 在提交 f925f92 上，前两项失败；修复后必须全部通过。
+package httpapi_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/misslsf/misslsf/control-plane/internal/engine"
+	"github.com/misslsf/misslsf/control-plane/internal/notify"
+	"github.com/misslsf/misslsf/control-plane/internal/provider"
+	mk "github.com/misslsf/misslsf/control-plane/internal/provider/mock"
+	"github.com/misslsf/misslsf/control-plane/internal/store"
+	"github.com/misslsf/misslsf/control-plane/internal/store/memstore"
+)
+
+type asyncProv struct {
+	*mk.Provider
+	failGet bool
+	lost    bool
+	stops   int
+}
+
+func (p *asyncProv) GetInstance(c context.Context, a, b, n string) (provider.InstanceInfo, error) {
+	if p.failGet {
+		return provider.InstanceInfo{}, errors.New("get failed")
+	}
+	return p.Provider.GetInstance(c, a, b, n)
+}
+func (p *asyncProv) StopInstance(c context.Context, a, b, n string) (string, error) {
+	p.stops++
+	p.SetInstanceState(a, b, n, "STOPPING")
+	if p.lost {
+		return "", errors.New("timeout")
+	}
+	return "op", nil
+}
+
+func reviewSetup(t *testing.T) (*memstore.Store, *asyncProv, *engine.PolicyEngine, *time.Time) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	repo := memstore.New()
+	p := &asyncProv{Provider: mk.New()}
+	p.PutInstance(provider.InstanceInfo{ProjectID: "p", Zone: "z", Name: "n", InstanceID: "1", State: "RUNNING", NetworkTier: "STANDARD", PowerAuthorized: true})
+	_ = repo.UpsertAccount(ctx, store.Account{OwnerID: "o", ProjectID: "p"})
+	_ = repo.SaveNode(ctx, store.BoundNode{NodeKey: "p/z/n", OwnerID: "o", ProjectID: "p", Zone: "z", Name: "n", InstanceID: "1", State: "RUNNING", PowerAuthorized: true, TrackingStartAt: now.AddDate(0, -1, 0), LastSampleAt: now})
+	_, err := repo.SavePolicy(ctx, store.Policy{PolicyID: "pol", OwnerID: "o", Name: "x", Members: []string{"p/z/n"}, Targets: []string{"p/z/n"}, Direction: "egress", LimitBytes: 5, DisplayUnit: "GB", Mode: "auto_stop", Timezone: "UTC", ResetDay: 1, Enabled: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = repo.PutMetricSamples(ctx, []store.MetricSample{{DedupKey: "a", OwnerID: "o", NodeKey: "p/z/n", MetricType: "egress", IntervalStart: now.Add(-4 * time.Minute), IntervalEnd: now.Add(-3 * time.Minute), Bytes: 60}})
+	nt := notify.NewDispatcher(repo, func() string { return time.Now().String() })
+	clk := func() time.Time { return now }
+	s := engine.NewSamplingEngine(repo, p, nt)
+	s.WithClock(clk)
+	e := engine.NewPolicyEngine(repo, p, s, nt)
+	e.WithClock(clk)
+	return repo, p, e, &now
+}
+
+// 复审 1：额度停机还在“核验中”时，虚拟机被人手动开回来，必须再次停机。
+func TestV134ReviewRestartDuringVerifyIsStoppedAgain(t *testing.T) {
+	ctx := context.Background()
+	repo, prov, eng, now := reviewSetup(t)
+	if err := eng.EvaluateAccount(ctx, "o"); err != nil || prov.stops != 1 {
+		t.Fatalf("first stop: err=%v stops=%d", err, prov.stops)
+	}
+	prov.SetInstanceState("p", "z", "n", "RUNNING")
+	for i := 0; i < 2; i++ {
+		*now = now.Add(time.Minute)
+		// PollAccount refreshes the stored state on every real tick.
+		node, _ := repo.GetNode(ctx, "o", "p/z/n")
+		live, _ := prov.GetInstance(ctx, "p", "z", "n")
+		node.State = live.State
+		_ = repo.SaveNode(ctx, node)
+		_ = eng.EvaluateAccount(ctx, "o")
+	}
+	if live, _ := prov.GetInstance(ctx, "p", "z", "n"); live.State == "RUNNING" {
+		t.Fatalf("over-quota VM still running after two ticks, stops=%d", prov.stops)
+	}
+}
+
+// 复审 2：首次停机时虚拟机已在 STOPPING，下一轮状态查询失败，不得崩溃，也不得留下未释放的节点锁。
+func TestV134ReviewStoppingThenQueryFailureKeepsWorking(t *testing.T) {
+	ctx := context.Background()
+	_, prov, eng, now := reviewSetup(t)
+	prov.SetInstanceState("p", "z", "n", "STOPPING")
+	_ = eng.EvaluateAccount(ctx, "o")
+
+	*now = now.Add(time.Minute)
+	prov.failGet = true
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("tick panicked: %v", r)
+			}
+		}()
+		if eng.EvaluateAccount(ctx, "o") == nil {
+			t.Error("unverified stop must not be reported as success")
+		}
+	}()
+
+	prov.failGet = false
+	*now = now.Add(time.Minute)
+	done := make(chan struct{})
+	go func() { _ = eng.EvaluateAccount(ctx, "o"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("next tick is blocked on a leaked node lock")
+	}
+}
+
+// 复审 3：停机响应丢失且随后查询也失败时，仍须继续尝试停机，不能停下来等待核验。
+func TestV134ReviewAmbiguousStopKeepsProtecting(t *testing.T) {
+	ctx := context.Background()
+	_, prov, eng, now := reviewSetup(t)
+	prov.lost = true
+	if eng.EvaluateAccount(ctx, "o") == nil {
+		t.Fatal("lost response must not be healthy")
+	}
+	before := prov.stops
+	prov.failGet = true
+	*now = now.Add(time.Minute)
+	if eng.EvaluateAccount(ctx, "o") == nil {
+		t.Fatal("unverified stop must not be healthy")
+	}
+	if prov.stops <= before {
+		t.Fatal("protection stopped trying while the state was unknown")
+	}
+}
