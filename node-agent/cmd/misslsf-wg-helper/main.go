@@ -25,12 +25,18 @@ func main() {
 	iface := fs.String("iface", "wg0", "WireGuard interface name")
 	pubKey := fs.String("pubkey", "", "Peer public key")
 	allowedIP := fs.String("allowed-ip", "", "Single host /32 allowed IP")
-	confDir := fs.String("conf-dir", "/etc/wireguard", "WireGuard config directory")
-	backupDir := fs.String("backup-dir", "/var/lib/misslsf-agent/backups", "Backup directory")
 	revision := fs.Int64("revision", 0, "Managed config revision")
 	_ = fs.Parse(os.Args[2:])
 
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "rejected unexpected arguments")
+		os.Exit(2)
+	}
 	if err := wghelper.ValidateInterface(*iface); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if err := wghelper.CheckInterfaceLock(wghelper.InterfaceLockFile, *iface); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
@@ -68,8 +74,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, "invalid peers JSON:", err)
 			os.Exit(2)
 		}
-		confPath := filepath.Join(*confDir, *iface+".conf")
-		if err := wghelper.AtomicWriteConfig(confPath, *backupDir, *revision, peers); err != nil {
+		confPath := filepath.Join(wghelper.ConfDir, *iface+".conf")
+		if err := wghelper.AtomicWriteConfig(confPath, wghelper.BackupDir, *revision, peers); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

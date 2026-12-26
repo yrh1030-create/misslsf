@@ -27,7 +27,7 @@
 
 ### 1.3 成员管理（Debian VPN 主机最小助手）
 - 低权限系统用户：`misslsf-agent`（无登录 shell，不以 root 运行网络与 SQLite 逻辑）
-- 受限特权助手：`/usr/local/bin/misslsf-wg-helper`，sudoers 仅放行该二进制，仅允许 4 个子命令：
+- 受限特权助手：`/usr/local/bin/misslsf-wg-helper`，配置与备份目录写死在程序内（1.3.3 起），sudoers 按安装时选定的网卡逐条放行 4 个子命令：
   1. `dump` — 调用 `wg show <iface> dump` 并**立即剥离服务端私钥**后再输出 JSON
   2. `set-peer` — 严格校验 32 字节 Base64 公钥与单主机 `/32` IP，不经过 shell
   3. `remove-peer` — 移除单个对端并复核已从接口消失

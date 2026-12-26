@@ -34,6 +34,10 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $env:CGO_ENABLED = '0'; $env:GOOS = 'linux'; $env:GOARCH = 'amd64'
 & D:\DevTools\go\bin\go.exe build -trimpath -ldflags='-s -w' -o D:\misslsf\dist\linux-amd64\misslsf-agent ./cmd/misslsf-agent
 & D:\DevTools\go\bin\go.exe build -trimpath -ldflags='-s -w' -o D:\misslsf\dist\linux-amd64\misslsf-wg-helper ./cmd/misslsf-wg-helper
+foreach ($pair in @(@('misslsf-agent', 'agent.sha256'), @('misslsf-wg-helper', 'helper.sha256'))) {
+    $hash = (Get-FileHash -Algorithm SHA256 "D:\misslsf\dist\linux-amd64\$($pair[0])").Hash.ToLower()
+    [IO.File]::WriteAllText("D:\misslsf\dist\linux-amd64\$($pair[1])", "$hash  $($pair[0])`n")
+}
 Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED -ErrorAction SilentlyContinue
 
 Write-Host '=== 4/5 Building desktop offline-keygen ==='

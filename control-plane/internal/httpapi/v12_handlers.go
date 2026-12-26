@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -64,11 +65,22 @@ func (l *fixedWindowLimiter) blocked(key string, limit int, window time.Duration
 	return b != nil && now.Sub(b.windowStart) < window && b.count >= limit
 }
 
+// clientIPFromRequest returns the address appended by Cloud Run's front end, which is
+// always the LAST X-Forwarded-For entry. Earlier entries are supplied by the caller and
+// must never be trusted for rate limiting. Placing another proxy in front of Cloud Run
+// would require choosing a different trusted position.
 func clientIPFromRequest(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		first := strings.TrimSpace(strings.Split(xff, ",")[0])
-		if first != "" {
-			return first
+	if values := r.Header.Values("X-Forwarded-For"); len(values) > 0 {
+		parts := strings.Split(values[len(values)-1], ",")
+		if ip, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1])); err == nil {
+			ip = ip.Unmap()
+			if ip.Is6() {
+				// One IPv6 customer usually controls a whole /64.
+				if p, err := ip.WithZone("").Prefix(64); err == nil {
+					return p.String()
+				}
+			}
+			return ip.String()
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

@@ -95,6 +95,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (active != null) {
             switchAccount(active)
         }
+        store.storageNotice?.let { notice -> _state.update { it.copy(errorMessage = notice) } }
     }
 
     fun clearToast() = _state.update { it.copy(toastMessage = null) }

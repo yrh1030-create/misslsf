@@ -197,30 +197,33 @@ func (s *Service) CompletePairing(ctx context.Context, code, deviceName, deviceP
 // from concurrent mobile requests or dropped responses, while revoked devices are rejected immediately.
 func (s *Service) RefreshTokens(ctx context.Context, deviceID, refreshToken string) (string, string, time.Time, error) {
 	now := s.nowFunc()
-	dev, err := s.repo.GetDevice(ctx, deviceID)
-	if err != nil {
-		return "", "", time.Time{}, ErrUnauthenticated
-	}
-	if dev.Revoked {
-		return "", "", time.Time{}, ErrDeviceRevoked
-	}
 	presentedHash := HashSecret(refreshToken)
-	matchesCurrent := hmac.Equal([]byte(dev.RefreshTokenHash), []byte(presentedHash))
-	matchesGrace := dev.PreviousRefreshTokenHash != "" &&
-		now.Before(dev.PreviousRefreshGraceUntil) &&
-		hmac.Equal([]byte(dev.PreviousRefreshTokenHash), []byte(presentedHash))
-	if !matchesCurrent && !matchesGrace {
+	newRefresh := "rt_" + RandomHex(32)
+	newHash := HashSecret(newRefresh)
+	// Validate and rotate in one transaction so a concurrent revocation always wins.
+	dev, err := s.repo.UpdateDevice(ctx, deviceID, func(d *store.PairedDevice) error {
+		if d.Revoked {
+			return ErrDeviceRevoked
+		}
+		matchesCurrent := hmac.Equal([]byte(d.RefreshTokenHash), []byte(presentedHash))
+		matchesGrace := d.PreviousRefreshTokenHash != "" &&
+			now.Before(d.PreviousRefreshGraceUntil) &&
+			hmac.Equal([]byte(d.PreviousRefreshTokenHash), []byte(presentedHash))
+		if !matchesCurrent && !matchesGrace {
+			return ErrUnauthenticated
+		}
+		if matchesCurrent {
+			d.PreviousRefreshTokenHash = d.RefreshTokenHash
+			d.PreviousRefreshGraceUntil = now.Add(RefreshGraceTTL)
+		}
+		d.RefreshTokenHash = newHash
+		d.LastSeenAt = now
+		return nil
+	})
+	if errors.Is(err, store.ErrNotFound) {
 		return "", "", time.Time{}, ErrUnauthenticated
 	}
-
-	newRefresh := "rt_" + RandomHex(32)
-	if matchesCurrent {
-		dev.PreviousRefreshTokenHash = dev.RefreshTokenHash
-		dev.PreviousRefreshGraceUntil = now.Add(RefreshGraceTTL)
-	}
-	dev.RefreshTokenHash = HashSecret(newRefresh)
-	dev.LastSeenAt = now
-	if err := s.repo.SaveDevice(ctx, dev); err != nil {
+	if err != nil {
 		return "", "", time.Time{}, err
 	}
 	access, exp, err := s.signAccessToken(dev.OwnerID, dev.DeviceID, now)
@@ -233,11 +236,18 @@ func (s *Service) RefreshTokens(ctx context.Context, deviceID, refreshToken stri
 // RevokeDevice permanently invalidates a paired mobile device immediately.
 func (s *Service) RevokeDevice(ctx context.Context, ownerID, targetDeviceID, actorDeviceID string) error {
 	now := s.nowFunc()
-	dev, err := s.repo.GetDevice(ctx, targetDeviceID)
-	if err != nil {
-		return store.ErrNotFound
-	}
-	if dev.OwnerID != ownerID {
+	dev, err := s.repo.UpdateDevice(ctx, targetDeviceID, func(d *store.PairedDevice) error {
+		if d.OwnerID != ownerID {
+			return ErrForbidden
+		}
+		d.Revoked = true
+		d.RevokedAt = now
+		d.RefreshTokenHash = ""
+		d.PreviousRefreshTokenHash = ""
+		d.PreviousRefreshGraceUntil = time.Time{}
+		return nil
+	})
+	if errors.Is(err, ErrForbidden) {
 		_ = s.repo.AppendAuditEvent(ctx, store.AuditEvent{
 			EventID:      "ev_" + RandomHex(10),
 			OwnerID:      ownerID,
@@ -250,12 +260,7 @@ func (s *Service) RevokeDevice(ctx context.Context, ownerID, targetDeviceID, act
 		})
 		return ErrForbidden
 	}
-	dev.Revoked = true
-	dev.RevokedAt = now
-	dev.RefreshTokenHash = ""
-	dev.PreviousRefreshTokenHash = ""
-	dev.PreviousRefreshGraceUntil = time.Time{}
-	if err := s.repo.SaveDevice(ctx, dev); err != nil {
+	if err != nil {
 		return err
 	}
 	_ = s.repo.AppendAuditEvent(ctx, store.AuditEvent{

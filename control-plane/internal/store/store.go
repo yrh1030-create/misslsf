@@ -30,6 +30,9 @@ type Repository interface {
 	IncrementPairingFailure(ctx context.Context, code string) error
 
 	SaveDevice(ctx context.Context, dev PairedDevice) error
+	// UpdateDevice atomically reads, mutates and writes one device. fn may run
+	// more than once and must not have side effects outside its argument.
+	UpdateDevice(ctx context.Context, deviceID string, fn func(*PairedDevice) error) (PairedDevice, error)
 	GetDevice(ctx context.Context, deviceID string) (PairedDevice, error)
 	ListDevices(ctx context.Context, ownerID string) ([]PairedDevice, error)
 

@@ -149,6 +149,33 @@ func (s *Store) SaveDevice(ctx context.Context, dev store.PairedDevice) error {
 	return err
 }
 
+func (s *Store) UpdateDevice(ctx context.Context, deviceID string, fn func(*store.PairedDevice) error) (store.PairedDevice, error) {
+	ref := s.client.Collection("devices").Doc(deviceID)
+	var updated store.PairedDevice
+	err := s.client.RunTransaction(ctx, func(_ context.Context, tx *cfirestore.Transaction) error {
+		snap, err := tx.Get(ref)
+		if err != nil {
+			if isNotFound(err) {
+				return store.ErrNotFound
+			}
+			return err
+		}
+		var dev store.PairedDevice
+		if err := snap.DataTo(&dev); err != nil {
+			return err
+		}
+		if err := fn(&dev); err != nil {
+			return err
+		}
+		updated = dev
+		return tx.Set(ref, dev)
+	})
+	if err != nil {
+		return store.PairedDevice{}, err
+	}
+	return updated, nil
+}
+
 func (s *Store) GetDevice(ctx context.Context, deviceID string) (store.PairedDevice, error) {
 	snap, err := s.client.Collection("devices").Doc(deviceID).Get(ctx)
 	if err != nil {

@@ -61,6 +61,15 @@ func main() {
 		repo = fs
 	}
 
+	sealed, err := store.NewSealedRepository(repo, []byte(signingKey))
+	if err != nil {
+		log.Fatalf("init settings encryption: %v", err)
+	}
+	repo = sealed
+	if err := sealed.SealLegacySettings(ctx); err != nil {
+		log.Printf("[WARN] encrypt existing notification credentials: %v", err)
+	}
+
 	var prov provider.CloudProvider
 	if providerMode == "mock" {
 		prov = mockprovider.New()

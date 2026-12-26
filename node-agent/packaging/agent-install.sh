@@ -14,7 +14,7 @@ set -euo pipefail
 
 ENDPOINT=""
 BOOTSTRAP_TOKEN=""
-IFACE="wg0"
+IFACE=""
 BIN_DIR="${MISSLSF_BIN_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 
 while [[ $# -gt 0 ]]; do
@@ -26,6 +26,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -z "${IFACE}" ]]; then
+  # Upgrades keep the registered interface.
+  CONFIG=/var/lib/misslsf-agent/config.json
+  if [[ -f "${CONFIG}" ]]; then
+    IFACE="$(sed -n 's/.*"interfaceName"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${CONFIG}" | head -n 1)"
+  fi
+  IFACE="${IFACE:-wg0}"
+fi
+[[ "${IFACE}" =~ ^[a-zA-Z0-9_-]{1,15}$ ]] || { echo "Invalid interface name." >&2; exit 2; }
+if [[ -n "${ENDPOINT}" && ! "${ENDPOINT}" =~ ^https://[A-Za-z0-9._:/-]+$ ]]; then echo "Invalid HTTPS endpoint." >&2; exit 2; fi
+if [[ -n "${BOOTSTRAP_TOKEN}" && ! "${BOOTSTRAP_TOKEN}" =~ ^[A-Za-z0-9._=-]+$ ]]; then echo "Invalid bootstrap token." >&2; exit 2; fi
 [[ "$(id -u)" -eq 0 ]] || { echo "Please run as root (sudo)." >&2; exit 1; }
 command -v wg >/dev/null 2>&1 || { echo "WireGuard 'wg' binary not found." >&2; exit 1; }
 
@@ -41,13 +52,20 @@ if ! id -u misslsf-agent >/dev/null 2>&1; then
 fi
 
 install -d -m 0700 -o misslsf-agent -g misslsf-agent /var/lib/misslsf-agent
-install -d -m 0700 -o root -g root /var/lib/misslsf-agent/backups
+# Root-owned interface lock and backups: the agent user can replace neither.
+install -d -m 0755 -o root -g root /etc/misslsf-agent
+printf '%s\n' "${IFACE}" >/etc/misslsf-agent/interface
+chmod 0644 /etc/misslsf-agent/interface
+install -d -m 0700 -o root -g root /etc/wireguard/misslsf-backups
 install -m 0755 -o root -g root "${BIN_DIR}/misslsf-agent" /usr/local/bin/misslsf-agent
 install -m 0755 -o root -g root "${BIN_DIR}/misslsf-wg-helper" /usr/local/bin/misslsf-wg-helper
 
 # Strict sudoers rule: allow misslsf-agent ONLY to invoke misslsf-wg-helper (no arbitrary shell)
 cat >/etc/sudoers.d/misslsf-agent <<EOF
-misslsf-agent ALL=(root) NOPASSWD: /usr/local/bin/misslsf-wg-helper *
+misslsf-agent ALL=(root) NOPASSWD: /usr/local/bin/misslsf-wg-helper dump --iface ${IFACE}
+misslsf-agent ALL=(root) NOPASSWD: /usr/local/bin/misslsf-wg-helper set-peer --iface ${IFACE} --pubkey *
+misslsf-agent ALL=(root) NOPASSWD: /usr/local/bin/misslsf-wg-helper remove-peer --iface ${IFACE} --pubkey *
+misslsf-agent ALL=(root) NOPASSWD: /usr/local/bin/misslsf-wg-helper sync-config --iface ${IFACE} --revision *
 EOF
 chmod 0440 /etc/sudoers.d/misslsf-agent
 visudo -cf /etc/sudoers.d/misslsf-agent >/dev/null

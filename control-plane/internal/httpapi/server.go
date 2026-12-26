@@ -76,8 +76,36 @@ func (s *Server) WithClock(fn func() time.Time) {
 	}
 }
 
+// Handler bounds every request body before any handler decodes it.
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+}
+
+const (
+	// One byte above the agent limit so withAgentAuth can still answer 413 itself.
+	maxRequestBytes       = 2<<20 + 1
+	maxPublicRequestBytes = 16 << 10
+)
+
+// limitPublic protects unauthenticated endpoints. Limits are per instance and minute,
+// each scope having its own buckets so guests cannot starve pairing or token refresh.
+func (s *Server) limitPublic(scope string, perIP, total int, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		now := s.nowFunc()
+		if !s.guestLimiter.Allow("public:"+scope+":ip:"+clientIPFromRequest(r), perIP, time.Minute, now) ||
+			!s.guestLimiter.Allow("public:"+scope+":total", total, time.Minute, now) {
+			w.Header().Set("Retry-After", "60")
+			writeError(w, http.StatusTooManyRequests, "RATE_LIMITED", "请求过于频繁，请稍后重试")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxPublicRequestBytes)
+		next(w, r)
+	}
 }
 
 func (s *Server) registerRoutes() {
@@ -86,8 +114,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealthz)
 
 	// Device Auth (unauthenticated pairing & token refresh)
-	s.mux.HandleFunc("POST /api/v1/auth/pair", s.handlePairDevice)
-	s.mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefreshToken)
+	s.mux.HandleFunc("POST /api/v1/auth/pair", s.limitPublic("pair", 20, 200, s.handlePairDevice))
+	s.mux.HandleFunc("POST /api/v1/auth/refresh", s.limitPublic("refresh", 60, 600, s.handleRefreshToken))
 
 	// Authenticated Mobile Management Routes (/api/v1/*)
 	s.mux.HandleFunc("POST /api/v1/auth/pairing-sessions", s.withDeviceAuth(s.handleCreatePairingSession))
@@ -134,11 +162,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/actions/{actionKey}/retry", s.withDeviceAuth(s.handleRetryAction))
 
 	// Unauthenticated Guest Invite Endpoints (zero admin privileges)
-	s.mux.HandleFunc("POST /guest/v1/submit-keys", s.handleGuestSubmitKeys)
-	s.mux.HandleFunc("GET /guest/v1/requests/{requestId}", s.handleGuestPoll)
+	s.mux.HandleFunc("POST /guest/v1/submit-keys", s.limitPublic("guest-submit", 20, 200, s.handleGuestSubmitKeys))
+	s.mux.HandleFunc("GET /guest/v1/requests/{requestId}", s.limitPublic("guest-poll", 120, 1200, s.handleGuestPoll))
 
 	// Node Agent Endpoints (/agent/v1/*)
-	s.mux.HandleFunc("POST /agent/v1/register", s.handleAgentRegister)
+	s.mux.HandleFunc("POST /agent/v1/register", s.limitPublic("agent-register", 20, 200, s.handleAgentRegister))
 	s.mux.HandleFunc("GET /agent/v1/sync", s.withAgentAuth(s.handleAgentSync))
 	s.mux.HandleFunc("POST /agent/v1/ack", s.withAgentAuth(s.handleAgentAck))
 	s.mux.HandleFunc("POST /agent/v1/usage", s.withAgentAuth(s.handleAgentUsage))

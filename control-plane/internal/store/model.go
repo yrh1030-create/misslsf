@@ -480,7 +480,7 @@ type NotificationSettings struct {
 	SMTPHost       string    `json:"smtpHost"`      // default "smtp.gmail.com"
 	SMTPPort       int       `json:"smtpPort"`      // default 587
 	SMTPUsername   string    `json:"smtpUsername"`
-	SMTPPassword   string    `json:"smtpPassword"` // stored in Firestore/Secret Manager, never logged or returned
+	SMTPPassword   string    `json:"smtpPassword"` // AES-GCM sealed by SealedRepository, never logged or returned
 	RecipientEmail string    `json:"recipientEmail"`
 	WebhookEnabled bool      `json:"webhookEnabled"`
 	WebhookType    string    `json:"webhookType,omitempty"`

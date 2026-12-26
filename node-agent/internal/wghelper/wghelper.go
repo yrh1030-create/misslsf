@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,7 +129,7 @@ func MergeConfPreservingInterface(existingConf string, revision int64, peers []M
 		if strings.EqualFold(trimmed, "[Peer]") {
 			break
 		}
-		if strings.HasPrefix(trimmed, "# misslsf-managed-revision:") {
+		if strings.HasPrefix(trimmed, managedMarker) {
 			continue
 		}
 		ifaceLines = append(ifaceLines, ln)
@@ -163,25 +164,100 @@ func MergeConfPreservingInterface(existingConf string, revision int64, peers []M
 	return b.String(), nil
 }
 
+// Privileged paths are compiled in. Accepting them as arguments would let the
+// low-privilege agent user make root write outside the WireGuard directory.
+const (
+	ConfDir = "/etc/wireguard"
+	// Inside the root-only WireGuard directory, never below the agent-owned state directory.
+	BackupDir = "/etc/wireguard/misslsf-backups"
+	// InterfaceLockFile is written by the root installer and pins the helper to one interface.
+	InterfaceLockFile = "/etc/misslsf-agent/interface"
+
+	managedMarker = "# misslsf-managed-revision:"
+)
+
+// CheckInterfaceLock rejects any interface other than the one selected at install time.
+// A missing file (installations before 1.3.3) keeps the previous behaviour.
+func CheckInterfaceLock(lockFile, iface string) error {
+	raw, err := os.ReadFile(lockFile)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(raw)) != iface {
+		return fmt.Errorf("%w: %q is not the managed interface", ErrInvalidInterface, iface)
+	}
+	return nil
+}
+
+// validateHostRoutes accepts only single-host prefixes, also inside comma-separated lists.
+func validateHostRoutes(allowed string) error {
+	for _, part := range strings.Split(allowed, ",") {
+		p, err := netip.ParsePrefix(part)
+		if err != nil || !p.IsSingleIP() {
+			return fmt.Errorf("refusing non-host allowedIP %q", allowed)
+		}
+	}
+	return nil
+}
+
+// backupOriginal stores the config as it was before misslsf managed it, exactly once.
+// O_EXCL never follows a symlink at the final path component.
+func backupOriginal(backupDir, name string, content []byte) error {
+	if strings.Contains(string(content), managedMarker) {
+		return nil
+	}
+	if err := os.MkdirAll(backupDir, 0700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(backupDir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("backup path %s is not a directory", backupDir)
+	}
+	path := filepath.Join(backupDir, name+".pre-misslsf.bak")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if os.IsExist(err) {
+		if info, statErr := os.Lstat(path); statErr != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("backup path %s is not a regular file", path)
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(content)
+	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
+}
+
 // AtomicWriteConfig writes updated WireGuard config with 0600 permissions via temp file + rename,
 // creating a one-time pre-misslsf backup if none exists yet.
 func AtomicWriteConfig(confPath, backupDir string, revision int64, peers []ManagedPeerConf) error {
+	info, err := os.Lstat(confPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", confPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing non-regular config %s", confPath)
+	}
 	existingBytes, err := os.ReadFile(confPath)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", confPath, err)
 	}
-
-	if backupDir != "" {
-		_ = os.MkdirAll(backupDir, 0700)
-		preBak := filepath.Join(backupDir, filepath.Base(confPath)+".pre-misslsf.bak")
-		if _, statErr := os.Stat(preBak); os.IsNotExist(statErr) {
-			_ = os.WriteFile(preBak, existingBytes, 0600)
-		}
-	}
-
 	merged, err := MergeConfPreservingInterface(string(existingBytes), revision, peers)
 	if err != nil {
 		return err
+	}
+	if err := backupOriginal(backupDir, filepath.Base(confPath), existingBytes); err != nil {
+		return fmt.Errorf("backup original config: %w", err)
 	}
 
 	dir := filepath.Dir(confPath)
@@ -245,8 +321,8 @@ func (d LiveDriver) SetPeer(iface, pubKey, allowedIP string) error {
 	if _, err := wireguard.ValidatePublicKey(pubKey); err != nil {
 		return err
 	}
-	if !strings.HasSuffix(allowedIP, "/32") && !strings.HasSuffix(allowedIP, "/128") {
-		return fmt.Errorf("refusing non-host allowedIP %q", allowedIP)
+	if err := validateHostRoutes(allowedIP); err != nil {
+		return err
 	}
 	cmd := exec.Command(d.wgBin(), "set", iface, "peer", pubKey, "allowed-ips", allowedIP)
 	if out, err := cmd.CombinedOutput(); err != nil {

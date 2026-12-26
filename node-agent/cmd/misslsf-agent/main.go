@@ -26,7 +26,7 @@ import (
 	apiv1 "github.com/misslsf/misslsf/pkg/api/v1"
 )
 
-const agentVersion = "1.3.2"
+const agentVersion = "1.3.3"
 
 type agentConfig struct {
 	Endpoint      string `json:"endpoint"`

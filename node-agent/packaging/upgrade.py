@@ -1,6 +1,7 @@
 """Local single-machine agent update. Never register or replace a live DB."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -15,8 +16,12 @@ UNIT = "misslsf-agent.service"
 DATA = Path("/var/lib/misslsf-agent")
 LIVE = Path("/usr/local/bin/misslsf-agent")
 HERE = Path(__file__).resolve().parent
-SAVED = Path("/var/backups/misslsf-v1.3.2")
+SAVED = Path("/var/backups/misslsf-v1.3.3")
 BINARY = HERE / "misslsf-agent"
+LIVE_HELPER = Path("/usr/local/bin/misslsf-wg-helper")
+HELPER = HERE / "misslsf-wg-helper"
+SUDOERS = Path("/etc/sudoers.d/misslsf-agent")
+LOCK = Path("/etc/misslsf-agent/interface")
 
 
 def require(ok, why):
@@ -43,8 +48,8 @@ def backup(db, target):
         print("备份队列", queue(dest))
 
 
-def replace(src):
-    with tempfile.NamedTemporaryFile(dir=LIVE.parent, delete=False) as tmp:
+def put(src, target):
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
         with src.open("rb") as f:
             shutil.copyfileobj(f, tmp)
         tmp.flush()
@@ -52,7 +57,37 @@ def replace(src):
     path = Path(tmp.name)
     path.chmod(0o755)
     require(sha(path) == sha(src), "程序复制校验失败")
-    path.replace(LIVE)
+    path.replace(target)
+
+
+def secure_helper():
+    """Install the restricted helper. It also serves older agents, so rollback keeps it."""
+    iface = json.loads((DATA / "config.json").read_text())["interfaceName"]
+    require(re.fullmatch(r"[a-zA-Z0-9_-]{1,15}", iface), "网卡名无效")
+    prefix = f"misslsf-agent ALL=(root) NOPASSWD: {LIVE_HELPER} "
+    rules = "".join(prefix + r + "\n" for r in (
+        f"dump --iface {iface}",
+        f"set-peer --iface {iface} --pubkey *",
+        f"remove-peer --iface {iface} --pubkey *",
+        f"sync-config --iface {iface} --revision *"))
+    # sudo ignores names with a dot, so an unchecked draft is never active.
+    draft = SUDOERS.with_name("misslsf-agent.new")
+    draft.write_text(rules)
+    draft.chmod(0o440)
+    try:
+        subprocess.run(["visudo", "-cf", str(draft)], check=True, stdout=subprocess.DEVNULL)
+        LOCK.parent.mkdir(mode=0o755, exist_ok=True)
+        LOCK.parent.chmod(0o755)
+        LOCK.write_text(iface + "\n")
+        LOCK.chmod(0o644)
+        put(HELPER, LIVE_HELPER)
+        draft.replace(SUDOERS)
+    finally:
+        draft.unlink(missing_ok=True)
+
+
+def replace(src):
+    put(src, LIVE)
     subprocess.run(["systemctl", "restart", UNIT], check=True)
     time.sleep(5)
     require(run("systemctl", "is-active", UNIT) == "active", "服务未运行")
@@ -102,9 +137,11 @@ def main():
         return
     require(args.cloud_verified and sha(LIVE) == sha(old), "先验收云端并核对原程序")
     require(sha(BINARY) == (HERE / "agent.sha256").read_text().split()[0], "新版 SHA256 不匹配")
+    require(sha(HELPER) == (HERE / "helper.sha256").read_text().split()[0], "新版助手 SHA256 不匹配")
+    secure_helper()
     try:
         replace(BINARY)
-        require(run(str(LIVE), "--version") == "1.3.2", "新版本号不符")
+        require(run(str(LIVE), "--version") == "1.3.3", "新版本号不符")
     except (Exception, SystemExit):
         replace(old)
         raise

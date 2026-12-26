@@ -152,6 +152,20 @@ func (s *Store) SaveDevice(_ context.Context, dev store.PairedDevice) error {
 	return nil
 }
 
+func (s *Store) UpdateDevice(_ context.Context, deviceID string, fn func(*store.PairedDevice) error) (store.PairedDevice, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.devices[deviceID]
+	if !ok {
+		return store.PairedDevice{}, store.ErrNotFound
+	}
+	if err := fn(&dev); err != nil {
+		return store.PairedDevice{}, err
+	}
+	s.devices[deviceID] = dev
+	return dev, nil
+}
+
 func (s *Store) GetDevice(_ context.Context, deviceID string) (store.PairedDevice, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
