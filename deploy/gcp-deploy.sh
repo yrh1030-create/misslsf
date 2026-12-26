@@ -428,6 +428,9 @@ cmd_doctor() {
   echo "Cloud Run URL : ${SERVICE_URL}"
   curl -sfS "${SERVICE_URL}/api/v1/health" | python3 -m json.tool 2>/dev/null || curl -sfS "${SERVICE_URL}/api/v1/health"
   echo ""
+  info "检查固定邀请入口和默认账户的发码能力"
+  curl -fsS "${SERVICE_URL}/join" | grep -F 'src="/join/assets/join.js"' >/dev/null || die "未找到 V1.3 邀请页面，请检查部署版本"
+  curl -fsS "${SERVICE_URL}/api/v1/health" | python3 -c 'import json,sys; caps=json.load(sys.stdin).get("capabilities",[]); print("device_code_v3 已启用" if "device_code_v3" in caps else "device_code_v3 未启用，请检查网页邀请开关")'
   info "检查定时任务"
   gcloud scheduler jobs describe "${SCHEDULER_JOB}" --location="${REGION}" --project="${PROJECT_ID}" --format='table(name,schedule,state,lastAttemptTime,status.code)'
   echo ""

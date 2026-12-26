@@ -17,14 +17,15 @@ type ErrorResponse struct {
 
 // HealthResponse reports control-plane health, version compatibility, and heartbeat age.
 type HealthResponse struct {
-	Status           string `json:"status"` // "ok" | "degraded"
-	APIVersion       string `json:"apiVersion"`
-	MinAppVersion    string `json:"minAppVersion"`
-	ProjectID        string `json:"projectId"`
-	Provider         string `json:"provider"`
-	LastTickAtUtc    string `json:"lastTickAtUtc,omitempty"`
-	ProtectionStatus string `json:"protectionStatus"` // "healthy" | "delayed" | "unknown" | "failed"
-	ServerTimeUtc    string `json:"serverTimeUtc"`
+	Capabilities     []string `json:"capabilities,omitempty"`
+	Status           string   `json:"status"` // "ok" | "degraded"
+	APIVersion       string   `json:"apiVersion"`
+	MinAppVersion    string   `json:"minAppVersion"`
+	ProjectID        string   `json:"projectId"`
+	Provider         string   `json:"provider"`
+	LastTickAtUtc    string   `json:"lastTickAtUtc,omitempty"`
+	ProtectionStatus string   `json:"protectionStatus"` // "healthy" | "delayed" | "unknown" | "failed"
+	ServerTimeUtc    string   `json:"serverTimeUtc"`
 }
 
 // --- Auth & Pairing ---
@@ -200,15 +201,15 @@ type PolicyDTO struct {
 	PolicyID                  string              `json:"policyId"`
 	Version                   int64               `json:"version"`
 	Name                      string              `json:"name"`
-	Members                   []string            `json:"members"`                   // nodeKeys in statistics scope
-	Targets                   []string            `json:"targets"`                   // nodeKeys to stop when breached
-	Direction                 string              `json:"direction"`                 // egress | ingress | both
+	Members                   []string            `json:"members"`   // nodeKeys in statistics scope
+	Targets                   []string            `json:"targets"`   // nodeKeys to stop when breached
+	Direction                 string              `json:"direction"` // egress | ingress | both
 	Unlimited                 bool                `json:"unlimited"`
-	LimitBytes                string              `json:"limitBytes"`                // decimal string ("0" when unlimited)
-	DisplayUnit               string              `json:"displayUnit"`               // GB | GiB | TB
-	Mode                      string              `json:"mode"`                      // alert_only | auto_stop
-	ReserveBytes              string              `json:"reserveBytes"`              // decimal string
-	TriggerLineBytes          string              `json:"triggerLineBytes"`          // limitBytes - reserveBytes
+	LimitBytes                string              `json:"limitBytes"`       // decimal string ("0" when unlimited)
+	DisplayUnit               string              `json:"displayUnit"`      // GB | GiB | TB
+	Mode                      string              `json:"mode"`             // alert_only | auto_stop
+	ReserveBytes              string              `json:"reserveBytes"`     // decimal string
+	TriggerLineBytes          string              `json:"triggerLineBytes"` // limitBytes - reserveBytes
 	Alerts                    []AlertThresholdDTO `json:"alerts"`
 	Timezone                  string              `json:"timezone"`
 	ResetDay                  int                 `json:"resetDay"`
@@ -222,22 +223,22 @@ type PolicyDTO struct {
 }
 
 type PolicyPeriodDTO struct {
-	PeriodKey            string `json:"periodKey"`
-	PeriodStartUtc       string `json:"periodStartUtc"`
-	PeriodEndUtc         string `json:"periodEndUtc"`
-	UsedBytes            string `json:"usedBytes"`
-	ManualBytes          string `json:"manualBytes"`
-	EffectiveLimitBytes  string `json:"effectiveLimitBytes"`
-	RemainingBytes       string `json:"remainingBytes"`
-	ExceededBytes        string `json:"exceededBytes"`
-	ExactRemainingText   string `json:"exactRemainingText"`
+	PeriodKey            string  `json:"periodKey"`
+	PeriodStartUtc       string  `json:"periodStartUtc"`
+	PeriodEndUtc         string  `json:"periodEndUtc"`
+	UsedBytes            string  `json:"usedBytes"`
+	ManualBytes          string  `json:"manualBytes"`
+	EffectiveLimitBytes  string  `json:"effectiveLimitBytes"`
+	RemainingBytes       string  `json:"remainingBytes"`
+	ExceededBytes        string  `json:"exceededBytes"`
+	ExactRemainingText   string  `json:"exactRemainingText"`
 	ProgressPercent      float64 `json:"progressPercent"`
-	CoverageStatus       string `json:"coverageStatus"` // complete | partial_backfill | missing_history
-	TrackingStartAtUtc   string `json:"trackingStartAtUtc,omitempty"`
-	NeedsReconciliation  bool   `json:"needsReconciliation"`
-	LastEvaluatedAtUtc   string `json:"lastEvaluatedAtUtc,omitempty"`
-	HealthStatus         string `json:"healthStatus"` // healthy | delayed | failed | stopped
-	SuggestedReserveByte string `json:"suggestedReserveBytes,omitempty"`
+	CoverageStatus       string  `json:"coverageStatus"` // complete | partial_backfill | missing_history
+	TrackingStartAtUtc   string  `json:"trackingStartAtUtc,omitempty"`
+	NeedsReconciliation  bool    `json:"needsReconciliation"`
+	LastEvaluatedAtUtc   string  `json:"lastEvaluatedAtUtc,omitempty"`
+	HealthStatus         string  `json:"healthStatus"` // healthy | delayed | failed | stopped
+	SuggestedReserveByte string  `json:"suggestedReserveBytes,omitempty"`
 }
 
 type PolicyUpsertRequest struct {
@@ -315,28 +316,28 @@ type DashboardResponse struct {
 // --- Members & Node Agents ---
 
 type MemberDTO struct {
-	RegistrationDeadlineUtc string `json:"registrationDeadlineUtc,omitempty"`
-	MemberID           string            `json:"memberId"`
-	DisplayName        string            `json:"displayName"`
-	IsOwner            bool              `json:"isOwner"`
-	Status             string            `json:"status"` // whitelist | pending | paused | quota_locked | expired | blacklisted | revoked
-	AllowedNodes       []string          `json:"allowedNodes"`
-	DeviceLimit        int               `json:"deviceLimit"`
-	DeviceCount        int               `json:"deviceCount"`
-	QuotaUnlimited     bool              `json:"quotaUnlimited"`
-	QuotaLimitBytes    string            `json:"quotaLimitBytes"`
-	QuotaDisplayUnit   string            `json:"quotaDisplayUnit"`
-	QuotaDirection     string            `json:"quotaDirection"` // server_tx (default) | both
-	QuotaMode          string            `json:"quotaMode"`      // alert_only | auto_pause
-	PeriodUsedBytes    string            `json:"periodUsedBytes"`
-	PeriodRxBytes      string            `json:"periodRxBytes"`
-	PeriodTxBytes      string            `json:"periodTxBytes"`
-	ExpiresAtUtc       string            `json:"expiresAtUtc,omitempty"`
-	PausedUntilUtc     string            `json:"pausedUntilUtc,omitempty"`
-	LastHandshakeAtUtc string            `json:"lastHandshakeAtUtc,omitempty"`
-	ActivityLabel      string            `json:"activityLabel"` // 最近活动 | 暂无近期活动 | 未握手 | 数据未知
-	MultiSourceHint    bool              `json:"multiSourceHint"`
-	Devices            []MemberDeviceDTO `json:"devices,omitempty"`
+	RegistrationDeadlineUtc string            `json:"registrationDeadlineUtc,omitempty"`
+	MemberID                string            `json:"memberId"`
+	DisplayName             string            `json:"displayName"`
+	IsOwner                 bool              `json:"isOwner"`
+	Status                  string            `json:"status"` // whitelist | pending | paused | quota_locked | expired | blacklisted | revoked
+	AllowedNodes            []string          `json:"allowedNodes"`
+	DeviceLimit             int               `json:"deviceLimit"`
+	DeviceCount             int               `json:"deviceCount"`
+	QuotaUnlimited          bool              `json:"quotaUnlimited"`
+	QuotaLimitBytes         string            `json:"quotaLimitBytes"`
+	QuotaDisplayUnit        string            `json:"quotaDisplayUnit"`
+	QuotaDirection          string            `json:"quotaDirection"` // server_tx (default) | both
+	QuotaMode               string            `json:"quotaMode"`      // alert_only | auto_pause
+	PeriodUsedBytes         string            `json:"periodUsedBytes"`
+	PeriodRxBytes           string            `json:"periodRxBytes"`
+	PeriodTxBytes           string            `json:"periodTxBytes"`
+	ExpiresAtUtc            string            `json:"expiresAtUtc,omitempty"`
+	PausedUntilUtc          string            `json:"pausedUntilUtc,omitempty"`
+	LastHandshakeAtUtc      string            `json:"lastHandshakeAtUtc,omitempty"`
+	ActivityLabel           string            `json:"activityLabel"` // 最近活动 | 暂无近期活动 | 未握手 | 数据未知
+	MultiSourceHint         bool              `json:"multiSourceHint"`
+	Devices                 []MemberDeviceDTO `json:"devices,omitempty"`
 }
 
 type MemberDeviceDTO struct {
@@ -360,8 +361,8 @@ type PeerGrantDTO struct {
 	PublicKey         string `json:"publicKey"`
 	ShortFingerprint  string `json:"shortFingerprint"`
 	TunnelIP          string `json:"tunnelIp"`
-	Status            string `json:"status"`     // pending | active | paused | revoked | blacklisted
-	SyncState         string `json:"syncState"`  // submitted | executing | applied | partial | offline_pending | failed
+	Status            string `json:"status"`    // pending | active | paused | revoked | blacklisted
+	SyncState         string `json:"syncState"` // submitted | executing | applied | partial | offline_pending | failed
 	PeriodTxBytes     string `json:"periodTxBytes"`
 	PeriodRxBytes     string `json:"periodRxBytes"`
 	LastHandshakeUtc  string `json:"lastHandshakeUtc,omitempty"`
@@ -415,16 +416,16 @@ type GuestNodeKeyEntry struct {
 }
 
 type GuestSubmitKeysResponse struct {
-	RequestID     string              `json:"requestId"`
-	Status        string              `json:"status"` // pending_approval
-	Fingerprints  map[string]string   `json:"fingerprints"`
-	PollToken     string              `json:"pollToken"`
-	ExpiresAtUtc  string              `json:"expiresAtUtc"`
+	RequestID    string            `json:"requestId"`
+	Status       string            `json:"status"` // pending_approval
+	Fingerprints map[string]string `json:"fingerprints"`
+	PollToken    string            `json:"pollToken"`
+	ExpiresAtUtc string            `json:"expiresAtUtc"`
 }
 
 type GuestPollResponse struct {
-	Status       string                `json:"status"` // pending_approval | approved | rejected | expired
-	NodeConfigs  []NonSecretPeerConfig `json:"nodeConfigs,omitempty"`
+	Status      string                `json:"status"` // pending_approval | approved | rejected | expired
+	NodeConfigs []NonSecretPeerConfig `json:"nodeConfigs,omitempty"`
 }
 
 type NonSecretPeerConfig struct {
@@ -441,13 +442,13 @@ type NonSecretPeerConfig struct {
 }
 
 type MemberActionRequest struct {
-	Action         string   `json:"action"` // approve | kick_device | kick_member | delete_member | pause | unpause | blacklist | unblacklist | remove_whitelist | report_lost_owner_device
-	DeviceID       string   `json:"deviceId,omitempty"`
-	NodeKeys       []string `json:"nodeKeys,omitempty"`
-	PauseMinutes   int      `json:"pauseMinutes,omitempty"`
-	PauseToCycle   bool     `json:"pauseToCycle,omitempty"`
-	Reason         string   `json:"reason,omitempty"`
-	Confirmed      bool     `json:"confirmed"`
+	Action       string   `json:"action"` // approve | kick_device | kick_member | delete_member | pause | unpause | blacklist | unblacklist | remove_whitelist | report_lost_owner_device
+	DeviceID     string   `json:"deviceId,omitempty"`
+	NodeKeys     []string `json:"nodeKeys,omitempty"`
+	PauseMinutes int      `json:"pauseMinutes,omitempty"`
+	PauseToCycle bool     `json:"pauseToCycle,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+	Confirmed    bool     `json:"confirmed"`
 }
 
 type MemberActionResponse struct {
@@ -467,13 +468,13 @@ type ClaimObservedPeerRequest struct {
 }
 
 type NodeAgentBootstrapRequest struct {
-	NodeKey       string `json:"nodeKey"`
-	InterfaceName string `json:"interfaceName"` // default "wg0"
-	TunnelCIDR    string `json:"tunnelCidr"`    // e.g. "10.66.66.0/24"
+	NodeKey        string `json:"nodeKey"`
+	InterfaceName  string `json:"interfaceName"`  // default "wg0"
+	TunnelCIDR     string `json:"tunnelCidr"`     // e.g. "10.66.66.0/24"
 	ServerTunnelIP string `json:"serverTunnelIp"` // e.g. "10.66.66.1"
-	ListenPort    int    `json:"listenPort"`    // default 51820
-	DNS           string `json:"dns"`
-	MTU           int    `json:"mtu"`
+	ListenPort     int    `json:"listenPort"`     // default 51820
+	DNS            string `json:"dns"`
+	MTU            int    `json:"mtu"`
 }
 
 type NodeAgentBootstrapResponse struct {

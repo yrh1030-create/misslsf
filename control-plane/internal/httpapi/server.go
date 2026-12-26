@@ -26,19 +26,19 @@ import (
 )
 
 type Server struct {
-	repo            store.Repository
-	provider        provider.CloudProvider
-	authSvc         *auth.Service
-	sampling        *engine.SamplingEngine
-	policies        *engine.PolicyEngine
-	members         *engine.MemberEngine
-	notifier        *notify.Dispatcher
-	defaultOwnerID  string
-	defaultProject  string
-	publicEndpoint  string
-	nowFunc         func() time.Time
-	guestLimiter    *fixedWindowLimiter
-	mux             *http.ServeMux
+	repo           store.Repository
+	provider       provider.CloudProvider
+	authSvc        *auth.Service
+	sampling       *engine.SamplingEngine
+	policies       *engine.PolicyEngine
+	members        *engine.MemberEngine
+	notifier       *notify.Dispatcher
+	defaultOwnerID string
+	defaultProject string
+	publicEndpoint string
+	nowFunc        func() time.Time
+	guestLimiter   *fixedWindowLimiter
+	mux            *http.ServeMux
 }
 
 func NewServer(
@@ -170,7 +170,11 @@ func (s *Server) withDeviceAuth(next authedHandler) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, code, err.Error())
 			return
 		}
-		// Idempotency replay support on write methods
+		// The generic replay cache must never store plaintext device codes.
+		if r.Pattern == "POST /api/v3/device-codes" {
+			next(w, r, claims)
+			return
+		}
 		if idem := strings.TrimSpace(r.Header.Get("Idempotency-Key")); idem != "" && r.Method != http.MethodGet {
 			cacheKey := fmt.Sprintf("%s|%s|%s|%s", claims.OwnerID, r.Method, r.URL.Path, idem)
 			if rec, err := s.repo.GetIdempotency(r.Context(), cacheKey); err == nil {
@@ -236,9 +240,14 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 			status = "unknown" // PRD §6.3: > 5 minutes without heartbeat -> 保护状态未知
 		}
 	}
+	var capabilities []string
+	if s.members.IsWebClashEnabled(r.Context(), s.defaultOwnerID) {
+		capabilities = []string{"web_clash_v2", apiv1.DeviceCodeV3}
+	}
 	writeJSON(w, http.StatusOK, apiv1.HealthResponse{
+		Capabilities:     capabilities,
 		Status:           "ok",
-		APIVersion:       apiv1.APIVersionV12,
+		APIVersion:       apiv1.APIVersionV13,
 		MinAppVersion:    apiv1.MinAppVersion,
 		ProjectID:        s.defaultProject,
 		Provider:         s.provider.ProviderName(),
@@ -1543,9 +1552,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 var (
-	reInternalURL   = regexp.MustCompile(`https?://console\.(firebase|cloud)\.google\.com\S*`)
-	reProjectPath   = regexp.MustCompile(`projects/[a-zA-Z0-9._-]+/(databases|locations|zones|instances|secrets)[^\s",]*`)
-	reInternalRPC   = regexp.MustCompile(`(?i)(rpc error:|code\s*=\s*(FailedPrecondition|PermissionDenied|Unavailable|DeadlineExceeded|Internal|InvalidArgument|NotFound)|googleapi:|firestore\.googleapis\.com|compute\.googleapis\.com|monitoring\.googleapis\.com)`)
+	reInternalURL = regexp.MustCompile(`https?://console\.(firebase|cloud)\.google\.com\S*`)
+	reProjectPath = regexp.MustCompile(`projects/[a-zA-Z0-9._-]+/(databases|locations|zones|instances|secrets)[^\s",]*`)
+	reInternalRPC = regexp.MustCompile(`(?i)(rpc error:|code\s*=\s*(FailedPrecondition|PermissionDenied|Unavailable|DeadlineExceeded|Internal|InvalidArgument|NotFound)|googleapi:|firestore\.googleapis\.com|compute\.googleapis\.com|monitoring\.googleapis\.com)`)
 )
 
 // sanitizeUserError ensures raw backend RPC errors, project IDs, and internal database/console URLs

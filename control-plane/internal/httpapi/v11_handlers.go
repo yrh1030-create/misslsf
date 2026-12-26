@@ -64,9 +64,9 @@ func (s *Server) handleUnifiedHealth(w http.ResponseWriter, r *http.Request, cla
 	}
 
 	sched := apiv1.HealthComponentStatus{
-		Status: "unknown",
-		Label:  "云端巡检状态未知",
-		Reason: "尚未收到或超过 5 分钟未收到每分钟巡检心跳",
+		Status:     "unknown",
+		Label:      "云端巡检状态未知",
+		Reason:     "尚未收到或超过 5 分钟未收到每分钟巡检心跳",
 		RepairHint: "请检查 Google Cloud Scheduler 任务 misslsf-minute-tick 是否已启用且 OIDC 鉴权正常",
 	}
 	if !acc.LastCloudTickAt.IsZero() {
@@ -203,14 +203,14 @@ func (s *Server) handleUnifiedHealth(w http.ResponseWriter, r *http.Request, cla
 
 	caps := []string{}
 	if s.members.IsWebClashEnabled(r.Context(), claims.OwnerID) {
-		caps = append(caps, "web_clash_v2")
+		caps = append(caps, "web_clash_v2", apiv1.DeviceCodeV3)
 	}
 
 	writeJSON(w, http.StatusOK, apiv1.UnifiedHealthResponse{
 		Status:              overallStatus,
 		ProtectionStatus:    protStatus,
 		ProtectionSummary:   protSummary,
-		APIVersion:          apiv1.APIVersionV12,
+		APIVersion:          apiv1.APIVersionV13,
 		MinAppVersion:       apiv1.MinAppVersion,
 		ProjectID:           acc.ProjectID,
 		Provider:            acc.Provider,

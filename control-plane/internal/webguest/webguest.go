@@ -38,6 +38,10 @@ func RegisterRoutes(mux *http.ServeMux) {
 		}
 	}
 
+	mux.HandleFunc("GET /join", serveAsset("join.html", "text/html; charset=utf-8"))
+	mux.HandleFunc("GET /join/assets/join.js", serveAsset("join.js", "application/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /join/assets/input.js", serveAsset("input.js", "application/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /join/assets/join.css", serveAsset("join.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /invite", serveAsset("index.html", "text/html; charset=utf-8"))
 	mux.HandleFunc("GET /invite/", serveAsset("index.html", "text/html; charset=utf-8"))
 	mux.HandleFunc("GET /invite/assets/v12/style.css", serveAsset("style.css", "text/css; charset=utf-8"))

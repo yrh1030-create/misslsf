@@ -439,7 +439,7 @@ func (s *Store) SavePolicyPeriod(ctx context.Context, st store.PolicyPeriodState
 	if st.FiredAlertKeys == nil {
 		st.FiredAlertKeys = make(map[string]bool)
 	}
-	_, err := s.ownerSub(st.OwnerID, "policy_periods").Doc(st.PolicyID + "_" + st.PeriodKey).Set(ctx, st)
+	_, err := s.ownerSub(st.OwnerID, "policy_periods").Doc(st.PolicyID+"_"+st.PeriodKey).Set(ctx, st)
 	return err
 }
 
@@ -875,8 +875,21 @@ func (s *Store) ConsumeNodeBootstrapToken(ctx context.Context, token string, now
 }
 
 func (s *Store) SaveNodeAgent(ctx context.Context, ag store.NodeAgent) error {
-	_, err := s.client.Collection("node_agents").Doc(ag.NodeAgentID).Set(ctx, ag)
-	return err
+	ref := s.client.Collection("node_agents").Doc(ag.NodeAgentID)
+	return s.client.RunTransaction(ctx, func(_ context.Context, tx *cfirestore.Transaction) error {
+		doc, err := tx.Get(ref)
+		if isNotFound(err) {
+			return tx.Create(ref, ag)
+		}
+		if err != nil {
+			return err
+		}
+		var old store.NodeAgent
+		if err := doc.DataTo(&old); err != nil {
+			return err
+		}
+		return tx.Set(ref, store.KeepRevision(old, ag))
+	})
 }
 
 func (s *Store) GetNodeAgent(ctx context.Context, nodeAgentID string) (store.NodeAgent, error) {
@@ -969,9 +982,9 @@ func (s *Store) ListObservedPeers(ctx context.Context, ownerID, nodeKey string) 
 }
 
 type peerUsageBucketDoc struct {
-	OwnerID    string                           `firestore:"ownerId"`
-	BucketDay  time.Time                        `firestore:"bucketDay"`
-	Records    map[string]store.PeerUsageRecord `firestore:"records"`
+	OwnerID   string                           `firestore:"ownerId"`
+	BucketDay time.Time                        `firestore:"bucketDay"`
+	Records   map[string]store.PeerUsageRecord `firestore:"records"`
 }
 
 func (s *Store) PutPeerUsageRecords(ctx context.Context, recs []store.PeerUsageRecord) (int, error) {

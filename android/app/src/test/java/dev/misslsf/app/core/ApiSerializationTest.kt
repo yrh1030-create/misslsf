@@ -11,6 +11,16 @@ import org.junit.Test
  * Ensures Go nil slices/maps serialized as JSON `null` never throw JsonDecodingException on Android.
  */
 class ApiSerializationTest {
+    @Test
+    fun deviceCodeHistoryHasNoPlaintextAndOwnerRequestHasNoAdminRole() {
+        val history = json.decodeFromString<CodeListDto>(
+            """{"items":[{"inviteId":"dc_test","displayName":"小周","memberId":"m","purpose":"member","expiresAtUtc":"2026-12-26T00:00:00Z","joinUrl":"https://example.invalid/join","tail":"A234","status":"waiting","summary":"20 GB","scope":null}]}"""
+        )
+        assertEquals("", history.items.single().code)
+        val body = json.encodeToString(IssueCodeDto(purpose = "self", allowedNodes = listOf("a","b")))
+        assertTrue(!body.contains("admin") && !body.contains("privateKey"))
+        assertEquals(listOf("a", "b"), json.decodeFromString<IssueCodeDto>(body).allowedNodes)
+    }
 
     @OptIn(ExperimentalSerializationApi::class)
     private val json = Json {

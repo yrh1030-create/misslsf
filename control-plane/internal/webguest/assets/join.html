@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>领取设备配置 · misslsf</title>
+<link rel="stylesheet" href="/join/assets/join.css">
+<script type="module" src="/join/assets/join.js"></script>
+</head><body><main>
+<header><span aria-hidden="true">☁</span> <b id="host"></b></header>
+<section id="entry" hidden>
+<h1>设备邀请码</h1><p>请在实际使用设备上操作。</p>
+<textarea id="code" rows="2" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" maxlength="600" aria-label="邀请码" placeholder="粘贴邀请码或完整邀请"></textarea>
+<button id="start" disabled>生成配置</button></section>
+<section id="chat" hidden><h1>请用系统浏览器打开这个固定网址，再粘贴邀请码</h1>
+<p id="link"></p><button id="copy">复制网址</button></section>
+<section id="progress" hidden><h1 id="title"></h1><p id="summary"></p>
+<ul id="nodes"></ul><button id="save" hidden>保存配置</button>
+<button id="wait" class="secondary" hidden>继续等待</button>
+<p id="guide"></p></section>
+<p id="message" role="status" aria-live="polite"></p>
+<button id="retry" class="secondary" hidden>重新检查</button>
+<noscript>请使用支持 JavaScript 的系统浏览器打开。</noscript>
+</main></body></html>

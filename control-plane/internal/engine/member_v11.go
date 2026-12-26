@@ -799,7 +799,7 @@ func (e *MemberEngine) ApproveDeviceRequestV11(ctx context.Context, ownerID, req
 	if err != nil || greq.OwnerID != ownerID {
 		return apiv1.DevicePollV11Response{}, store.ErrNotFound
 	}
-	if greq.Mode == "web_clash" {
+	if greq.Mode == "web_clash" || greq.Mode == "device_code_v3" {
 		return apiv1.DevicePollV11Response{}, ErrUpgradeRequired
 	}
 	// Idempotent replay: repeated approve clicks NEVER duplicate the device (V1.1 §3.3 item 3)
@@ -926,7 +926,7 @@ func (e *MemberEngine) RetryDeviceNode(ctx context.Context, ownerID, requestID, 
 	if err != nil || greq.OwnerID != ownerID {
 		return apiv1.DevicePollV11Response{}, store.ErrNotFound
 	}
-	if greq.Mode == "web_clash" {
+	if greq.Mode == "web_clash" || greq.Mode == "device_code_v3" {
 		return apiv1.DevicePollV11Response{}, ErrUpgradeRequired
 	}
 	if greq.Status != "partial_failed" && greq.Status != "approved" {

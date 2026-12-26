@@ -67,8 +67,16 @@ func (e *MemberEngine) SetWebClashEnabled(ctx context.Context, ownerID string, e
 		return err
 	}
 	if !enabled {
-		invs, _ := e.repo.ListInvites(ctx, ownerID)
+		invs, err := e.repo.ListInvites(ctx, ownerID)
+		if err != nil {
+			return err
+		}
 		for _, inv := range invs {
+			if inv.Mode == "device_code_v3" && inv.Status == "active" {
+				if _, err := e.RevokeCode(ctx, ownerID, inv.InviteID); err != nil && !errors.Is(err, ErrConsumed) {
+					return err
+				}
+			}
 			if inv.Mode == "web_clash" && (inv.Status == "active" || inv.Status == "submitted") {
 				inv.Status = "revoked"
 				_ = e.repo.SaveInvite(ctx, inv)
@@ -330,6 +338,10 @@ func (e *MemberEngine) CreateWebClashInvite(ctx context.Context, ownerID, endpoi
 
 // CancelInvite revokes an unused active invite immediately (PRD §3.1 item 2).
 func (e *MemberEngine) CancelInvite(ctx context.Context, ownerID, inviteID string) error {
+	if strings.HasPrefix(inviteID, "dc_") {
+		_, err := e.RevokeCode(ctx, ownerID, inviteID)
+		return err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -549,6 +561,9 @@ func (e *MemberEngine) ListOwnerGuestRequestsV12(ctx context.Context, ownerID st
 
 	out := make([]apiv1.OwnerGuestRequestDTO, 0, len(reqs))
 	for _, r := range reqs {
+		if r.Mode == "device_code_v3" {
+			continue
+		}
 		st := r.Status
 		if st == "pending_approval" && !r.ReviewPending(now) {
 			st = "expired"

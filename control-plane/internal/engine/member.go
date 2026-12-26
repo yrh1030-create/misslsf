@@ -405,18 +405,18 @@ func (e *MemberEngine) CreateInvite(ctx context.Context, ownerID, endpoint strin
 			}
 		}
 		mem = store.Member{
-			MemberID:         "mem_" + auth.RandomHex(10),
-			OwnerID:          ownerID,
-			DisplayName:      strings.TrimSpace(req.DisplayName),
-			IsOwner:          false,
-			Status:           "pending",
-			AllowedNodes:     append([]string{}, req.AllowedNodes...),
-			DeviceLimit:      devLimit,
-			QuotaUnlimited:   req.QuotaUnlimited,
-			QuotaLimitBytes:  quotaBytes,
-			QuotaDisplayUnit: dispUnit,
-			QuotaDirection:   dir,
-			QuotaMode:        mode,
+			MemberID:          "mem_" + auth.RandomHex(10),
+			OwnerID:           ownerID,
+			DisplayName:       strings.TrimSpace(req.DisplayName),
+			IsOwner:           false,
+			Status:            "pending",
+			AllowedNodes:      append([]string{}, req.AllowedNodes...),
+			DeviceLimit:       devLimit,
+			QuotaUnlimited:    req.QuotaUnlimited,
+			QuotaLimitBytes:   quotaBytes,
+			QuotaDisplayUnit:  dispUnit,
+			QuotaDirection:    dir,
+			QuotaMode:         mode,
 			QuotaTimezone:     period.DefaultGCPTimezone,
 			QuotaResetDay:     1,
 			PermissionVersion: 1,
@@ -484,7 +484,7 @@ func (e *MemberEngine) SubmitGuestKeys(ctx context.Context, req apiv1.GuestSubmi
 
 	now := e.nowFunc()
 	inv, err := e.repo.GetInviteByCode(ctx, strings.TrimSpace(req.InviteCode))
-	if err != nil {
+	if err != nil || inv.Mode == "device_code_v3" || inv.Mode == "web_clash" {
 		return apiv1.GuestSubmitKeysResponse{}, ErrInviteInvalid
 	}
 	if inv.Status != "active" || !now.Before(inv.ExpiresAtUtc) {
@@ -957,6 +957,7 @@ func (e *MemberEngine) ExecuteMemberAction(ctx context.Context, ownerID, memberI
 			mem.PausedUntilCycle = false
 		}
 		mem.Status = "paused"
+		mem.PermissionVersion++
 		mem.UpdatedAt = now
 		_ = e.repo.SaveMember(ctx, mem)
 		for _, g := range allGrants {
@@ -1236,15 +1237,22 @@ func (e *MemberEngine) HandleAgentAck(ctx context.Context, ag store.NodeAgent, r
 	grants, _ := e.repo.ListPeerGrantsByNode(ctx, ag.OwnerID, ag.NodeKey)
 	for _, g := range grants {
 		if g.RequiredRevision <= req.ConfigRevision {
+			if req.ConfigRevision < g.AppliedRevision {
+				continue
+			}
 			if req.Status == "applied" {
 				g.SyncState = "applied"
 				if g.Status == "active" {
+					g.VerifiedLive = false
 					if hasLiveReadback {
 						if liveIP, ok := verifiedLiveMap[g.PublicKey]; ok && liveIP == strings.TrimSpace(g.TunnelIP) {
 							g.VerifiedLive = true
 							g.AppliedRevision = req.ConfigRevision
 							if g.AppliedAtUtc.IsZero() {
 								g.AppliedAtUtc = appliedAt
+								if g.FromDeviceCode {
+									g.AppliedAtUtc = now
+								}
 							}
 						} else {
 							g.VerifiedLive = false
@@ -1253,6 +1261,9 @@ func (e *MemberEngine) HandleAgentAck(ctx context.Context, ag store.NodeAgent, r
 					// NOTE: Legacy agents without VerifiedPresent keep VerifiedLive=false so V1.2 web export NEVER guesses readiness!
 				} else {
 					g.VerifiedLive = false
+					if g.FromDeviceCode && g.Status == "revoked" && !containsStr(req.VerifiedAbsent, g.PublicKey) {
+						g.SyncState = "offline_pending"
+					}
 				}
 			} else {
 				g.SyncState = req.Status
@@ -1424,7 +1435,7 @@ func (e *MemberEngine) CleanupRegistrations(ctx context.Context, ownerID string)
 			failures = append(failures, err)
 		}
 	}
-	return errors.Join(failures...)
+	return errors.Join(append(failures, e.repo.ExpireDeviceCodes(ctx, ownerID, now))...)
 }
 
 // ComputeMemberSummaries builds the full Member tab view sorted by usage or status.
@@ -1657,6 +1668,7 @@ func (e *MemberEngine) evaluateMemberQuotaLocked(ctx context.Context, ownerID st
 		if mem.QuotaMode == "auto_pause" {
 			if mem.QuotaLockedPeriod != win.PeriodKey {
 				mem.QuotaLockedPeriod = win.PeriodKey
+				mem.PermissionVersion++
 				mem.Status = "quota_locked"
 				mem.UpdatedAt = now
 				_ = e.repo.SaveMember(ctx, mem)

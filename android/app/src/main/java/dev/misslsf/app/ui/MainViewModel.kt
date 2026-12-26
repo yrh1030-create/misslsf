@@ -672,6 +672,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // The plaintext result belongs to the calling screen's coroutine only.
+    suspend fun deviceCode(connection: String, request: IssueCodeDto?, id: String, revoke: Boolean): DeviceCodeDto {
+        val account = requireNotNull(activeRealAccountOrToast()).also { check(it.connectionId == connection) }
+        if (revoke) api.revokeCode(account, id)
+        val result = if (request == null) api.codeInfo(account, id) else api.issueCode(account, request)
+        check(_state.value.activeAccount?.connectionId == connection)
+        return result
+    }
+
+    suspend fun recentCodes(connection: String): List<DeviceCodeDto> {
+        val account = requireNotNull(activeRealAccountOrToast()).also { check(it.connectionId == connection) }
+        return api.codeList(account).items.also { check(_state.value.activeAccount?.connectionId == connection) }
+    }
+
     fun createInvite(req: CreateInviteRequestDto) {
         val acc = activeRealAccountOrToast() ?: return
         viewModelScope.launch {

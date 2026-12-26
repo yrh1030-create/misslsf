@@ -57,6 +57,13 @@ func (l *fixedWindowLimiter) Allow(key string, limit int, window time.Duration, 
 	return true
 }
 
+func (l *fixedWindowLimiter) blocked(key string, limit int, window time.Duration, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.buckets[key]
+	return b != nil && now.Sub(b.windowStart) < window && b.count >= limit
+}
+
 func clientIPFromRequest(r *http.Request) string {
 	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 		first := strings.TrimSpace(strings.Split(xff, ",")[0])
@@ -89,6 +96,7 @@ func hasForbiddenQueryToken(r *http.Request) bool {
 }
 
 func (s *Server) registerV12Routes() {
+	s.registerV13Routes()
 	// Embedded zero-dependency guest Clash web app (/invite)
 	webguest.RegisterRoutes(s.mux)
 

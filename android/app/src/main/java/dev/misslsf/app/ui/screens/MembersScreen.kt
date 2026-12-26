@@ -38,6 +38,8 @@ fun MembersScreen(
     state: AppUiState,
     onRefresh: () -> Unit,
     onCreateInvite: (CreateInviteRequestDto) -> Unit,
+    onCode: suspend (String, IssueCodeDto?, String, Boolean) -> DeviceCodeDto,
+    onRecentCodes: suspend (String) -> List<DeviceCodeDto>,
     onCancelInvite: (String) -> Unit,
     onCreateDeviceBinding: (CreateDeviceBindingRequestDto) -> Unit,
     onApproveGuest: (String) -> Unit,
@@ -75,6 +77,9 @@ fun MembersScreen(
     var sortByUsage by remember { mutableStateOf(false) }
 
     var addMenuExpanded by remember { mutableStateOf(false) }
+    val connection = state.activeAccount?.connectionId.orEmpty()
+    val v3 = state.unifiedHealth?.capabilities?.contains("device_code_v3") == true
+    var codeFlow by remember(connection) { mutableStateOf<CodeFlow?>(null) }
     var showInviteDialog by remember { mutableStateOf(false) }
     var showWebClashInviteDialog by remember { mutableStateOf(false) }
     var webClashTargetMember by remember { mutableStateOf<MemberDto?>(null) }
@@ -125,7 +130,9 @@ fun MembersScreen(
     }
 
     fun openWebClashInvite(member: MemberDto?) {
-        if (supportsWebClash) {
+        if (v3) {
+            codeFlow = CodeFlow(if (member == null) "new" else if (member.isOwner) "self" else "member", member)
+        } else if (supportsWebClash) {
             webClashTargetMember = member
             showWebClashInviteDialog = true
         } else {
@@ -179,8 +186,8 @@ fun MembersScreen(
                         DropdownMenuItem(
                             text = {
                                 Column {
-                                    Text("发 Clash 邀请（免装 App）", fontWeight = FontWeight.SemiBold, color = c.green)
-                                    Text("浏览器核验 · 8 位码批准 · 导出 Mihomo 配置", style = IOSType.caption2, color = c.secondaryLabel)
+                                    Text(if (v3) "邀请新同学" else "发 Clash 邀请（免装 App）", fontWeight = FontWeight.SemiBold, color = c.green)
+                                    Text(if (v3) "一个邀请码 · 浏览器生成配置" else "浏览器核验 · 8 位码批准 · 导出 Mihomo 配置", style = IOSType.caption2, color = c.secondaryLabel)
                                 }
                             },
                             leadingIcon = { Icon(Icons.Rounded.QrCode2, null, tint = c.green) },
@@ -190,8 +197,18 @@ fun MembersScreen(
                         DropdownMenuItem(
                             text = { Text("添加本人设备（笔记本 / 手机）", fontWeight = FontWeight.SemiBold, color = c.blue) },
                             leadingIcon = { Icon(Icons.Rounded.LaptopMac, null, tint = c.blue) },
-                            onClick = { addMenuExpanded = false; showAddOwnerDeviceDialog = true }
+                            onClick = {
+                                addMenuExpanded = false
+                                if (v3) codeFlow = CodeFlow("self", state.members.singleOrNull { it.isOwner })
+                                else showAddOwnerDeviceDialog = true
+                            }
                         )
+                        if (v3) {
+                            DropdownMenuItem(text = { Text("近期邀请码与领取状态") },
+                                onClick = { addMenuExpanded = false; codeFlow = CodeFlow("history") })
+                            DropdownMenuItem(text = { Text("高级 · 本人离线工具与人工核对") },
+                                onClick = { addMenuExpanded = false; showAddOwnerDeviceDialog = true })
+                        }
                         DropdownMenuItem(
                             text = { Text("认领与整理既有设备（归并向导）") },
                             leadingIcon = { Icon(Icons.Rounded.MergeType, null, tint = c.indigo) },
@@ -420,7 +437,7 @@ fun MembersScreen(
 
         // Pending & Active Web Clash / Legacy Device Approvals (Strictly single-request, zero batch approve!)
         val webRequests = state.guestRequests.filter { it.mode == "web_clash" }
-        val legacyRequests = state.guestRequests.filter { it.mode != "web_clash" }
+        val legacyRequests = state.guestRequests.filter { it.mode != "web_clash" && it.mode != "device_code_v3" }
 
         if (webRequests.isNotEmpty()) {
             IOSGroupedSection(
@@ -518,6 +535,7 @@ fun MembersScreen(
             filtered.forEach { mem ->
                 key(mem.memberId) {
                     IOSMemberCard(
+                        supportsCode = v3,
                         member = mem,
                         awaitingApproval = state.guestRequests.any { it.memberId == mem.memberId && it.status == "pending_approval" },
                         unit = state.displayUnit,
@@ -555,6 +573,18 @@ fun MembersScreen(
                 TextButton(onClick = { showUpgradeRequiredDialog = false }) { Text("知道了", color = c.secondaryLabel) }
             }
         )
+    }
+
+    codeFlow?.let { flow ->
+        key(connection, flow) {
+            DeviceCodeDialog(flow, connection, nodes, state.members, onCode, onRecentCodes,
+                onRefresh = onRefresh, dismiss = { codeFlow = null },
+                advanced = {
+                    codeFlow = null
+                    if (flow.purpose == "self") showAddOwnerDeviceDialog = true
+                    else { webClashTargetMember = flow.member; showWebClashInviteDialog = true }
+                })
+        }
     }
 
     if (showWebClashInviteDialog) {
@@ -1230,6 +1260,7 @@ private fun IOSWebClashInviteDialog(
 
 @Composable
 private fun IOSMemberCard(
+    supportsCode: Boolean,
     member: MemberDto,
     awaitingApproval: Boolean,
     unit: DisplayUnit,
@@ -1395,10 +1426,13 @@ private fun IOSMemberCard(
                 }
             }
 
+            if (member.isOwner && supportsCode) {
+                IOSTintedButton(text = "添加本人设备", onClick = onRequestWebClashInvite, modifier = Modifier.fillMaxWidth())
+            }
             if (!member.isOwner) {
                 if (member.status != "blacklisted") {
                     IOSTintedButton(
-                        text = "发 Clash 邀请（为此成员添设备）",
+                        text = if (supportsCode) "添加设备 · 生成邀请码" else "发 Clash 邀请（为此成员添设备）",
                         icon = Icons.Rounded.QrCode2,
                         tint = c.green,
                         onClick = onRequestWebClashInvite,

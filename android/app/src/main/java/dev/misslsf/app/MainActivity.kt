@@ -212,6 +212,8 @@ private fun MisslsfRoot(vm: MainViewModel) {
                         state = state,
                         onRefresh = { vm.loadMembersTab() },
                         onCreateInvite = { vm.createInvite(it) },
+                        onCode = vm::deviceCode,
+                        onRecentCodes = vm::recentCodes,
                         onCancelInvite = { vm.cancelInvite(it) },
                         onCreateDeviceBinding = { vm.createDeviceBinding(it) },
                         onApproveGuest = { vm.approveGuestRequest(it) },

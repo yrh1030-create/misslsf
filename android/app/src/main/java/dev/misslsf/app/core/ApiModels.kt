@@ -388,6 +388,32 @@ data class MemberDto(
 data class MembersListResponseDto(val members: List<MemberDto> = emptyList())
 
 @Serializable
+data class IssueCodeDto(
+    val purpose: String = "",
+    val memberId: String = "",
+    val displayName: String = "",
+    val allowedNodes: List<String> = emptyList(),
+    val quotaUnlimited: Boolean = false,
+    val quotaLimitBytes: String = "0",
+    val quotaMode: String = "auto_pause",
+    val memberExpiresUtc: String = "",
+    val deviceNote: String = "",
+    val replaceId: String = ""
+)
+
+@Serializable
+data class DeviceCodeDto(
+    val inviteId: String, val displayName: String, val memberId: String,
+    val purpose: String, val expiresAtUtc: String, val joinUrl: String,
+    val tail: String, val status: String, val summary: String,
+    val code: String = "", val deviceId: String = "", val reason: String = "",
+    val scope: List<String>? = null
+)
+
+@Serializable
+data class CodeListDto(val items: List<DeviceCodeDto> = emptyList())
+
+@Serializable
 data class CreateInviteRequestDto(
     val memberId: String = "",
     val displayName: String,

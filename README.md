@@ -1,6 +1,13 @@
-# misslsf — 个人自建 VPN 服务器流量额度与成员管理系统 (V1.1.1)
+# misslsf — 个人自建 VPN 服务器流量额度与成员管理系统 (V1.3.0)
 
-### 从 1.1.0 更新
+## V1.3 浏览器领取
+
+机主在 Android 上选好成员和节点，分享固定的 `/join` 网址与一次性码。目标设备用系统浏览器输入一次，等待节点回读后保存 YAML。新版控制服务先升级，管理端再覆盖安装。原 `/invite`、离线工具和旧设备保留。
+
+- [升级、回退与两端使用图解](docs/V1.3_UPGRADE.md)
+- [施工日志、验证范围与 D01–D20 结果](docs/V1.3_CHANGELOG.md)
+
+### 历史版本 · 从 1.1.0 更新到 1.1.1
 
 先在原项目的 Cloud Shell 中进入新版源码目录，核对项目和区域，运行 `bash deploy/gcp-deploy.sh update`，成功后用 `bash deploy/gcp-deploy.sh doctor` 检查。再覆盖安装同签名的 Android 1.1.1。仅安装 APK 无法启用云端清理和删除。
 

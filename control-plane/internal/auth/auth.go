@@ -28,11 +28,11 @@ var (
 )
 
 const (
-	AccessTokenTTL    = 1 * time.Hour
-	RefreshGraceTTL   = 60 * time.Second
-	JWTClockSkewSec   = 30
-	PairingCodeTTL    = 5 * time.Minute
-	AgentClockSkew    = 5 * time.Minute
+	AccessTokenTTL  = 1 * time.Hour
+	RefreshGraceTTL = 60 * time.Second
+	JWTClockSkewSec = 30
+	PairingCodeTTL  = 5 * time.Minute
+	AgentClockSkew  = 5 * time.Minute
 )
 
 // DeviceClaims represents verified mobile client identity bound to a single owner tenancy.
@@ -329,6 +329,13 @@ func (s *Service) AuthenticateNodeAgent(ctx context.Context, r *http.Request, ra
 		return store.NodeAgent{}, ErrUnauthenticated
 	}
 	return ag, nil
+}
+
+// DeviceMAC separates short-lived device invitations from administrator tokens.
+func (s *Service) DeviceMAC(purpose, value string) string {
+	mac := hmac.New(sha256.New, s.signingKey)
+	mac.Write([]byte("misslsf/device/v3/" + purpose + "\x00" + value))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func BuildAgentSigningPayload(method, path, timestampUnix string, body []byte) []byte {

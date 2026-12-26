@@ -8,16 +8,16 @@ import (
 
 // Account represents an isolated owner tenancy inside a self-hosted control plane.
 type Account struct {
-	OwnerID          string    `json:"ownerId"`
-	ConnectionID     string    `json:"connectionId"`
-	Provider         string    `json:"provider"` // "gcp"
-	ProjectID        string    `json:"projectId"`
-	ControlEndpoint  string    `json:"controlEndpoint"`
-	LastCloudTickAt  time.Time `json:"lastCloudTickAt"`
-	LastTickError    string    `json:"lastTickError,omitempty"`
-	WebClashMode     string    `json:"webClashMode,omitempty"` // "" (inherit server default) | "enabled" | "disabled"
-	CreatedAt        time.Time `json:"createdAt"`
-	UpdatedAt        time.Time `json:"updatedAt"`
+	OwnerID         string    `json:"ownerId"`
+	ConnectionID    string    `json:"connectionId"`
+	Provider        string    `json:"provider"` // "gcp"
+	ProjectID       string    `json:"projectId"`
+	ControlEndpoint string    `json:"controlEndpoint"`
+	LastCloudTickAt time.Time `json:"lastCloudTickAt"`
+	LastTickError   string    `json:"lastTickError,omitempty"`
+	WebClashMode    string    `json:"webClashMode,omitempty"` // "" (inherit server default) | "enabled" | "disabled"
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 // PairingSession is a one-time 5-minute pairing token for onboarding an Android device.
@@ -139,8 +139,8 @@ type Policy struct {
 	OwnerID                   string                    `json:"ownerId"`
 	Version                   int64                     `json:"version"`
 	Name                      string                    `json:"name"`
-	Members                   []string                  `json:"members"` // nodeKeys in quota sum
-	Targets                   []string                  `json:"targets"` // nodeKeys to stop on breach
+	Members                   []string                  `json:"members"`   // nodeKeys in quota sum
+	Targets                   []string                  `json:"targets"`   // nodeKeys to stop on breach
 	Direction                 string                    `json:"direction"` // egress | ingress | both
 	Unlimited                 bool                      `json:"unlimited"`
 	LimitBytes                int64                     `json:"limitBytes"`
@@ -213,33 +213,33 @@ type PowerAction struct {
 // --- Section 4: Member Management & Node Agent Entities ---
 
 type Member struct {
-	MemberID           string    `json:"memberId"`
-	OwnerID            string    `json:"ownerId"`
-	DisplayName        string    `json:"displayName"`
-	Anonymized         bool      `json:"anonymized"`
-	IsOwner            bool      `json:"isOwner"`
-	Status             string    `json:"status"` // whitelist | pending | paused | quota_locked | expired | blacklisted | revoked | deleted
-	AllowedNodes       []string  `json:"allowedNodes"`
-	DeviceLimit        int       `json:"deviceLimit"`
-	QuotaUnlimited     bool      `json:"quotaUnlimited"`
-	QuotaLimitBytes    int64     `json:"quotaLimitBytes"`
-	QuotaDisplayUnit   string    `json:"quotaDisplayUnit"`
-	QuotaDirection     string    `json:"quotaDirection"` // server_tx (default) | both
-	QuotaMode          string    `json:"quotaMode"`      // alert_only | auto_pause
-	QuotaTimezone      string    `json:"quotaTimezone"`
-	QuotaResetDay      int       `json:"quotaResetDay"`
-	Blacklisted        bool      `json:"blacklisted"`
-	PausedUntilUtc     time.Time `json:"pausedUntilUtc,omitempty"`
-	PausedUntilCycle   bool      `json:"pausedUntilCycle"`
-	PausedPeriodKey    string    `json:"pausedPeriodKey,omitempty"`
-	ExpiresAtUtc       time.Time `json:"expiresAtUtc,omitempty"`
-	QuotaLockedPeriod  string    `json:"quotaLockedPeriod,omitempty"`
-	BreachNotifiedKey  string    `json:"breachNotifiedKey,omitempty"`
-	LegacyMemberIDs    []string  `json:"legacyMemberIds,omitempty"` // Preserves usage history across V1.1 owner consolidation
-	MigratedIntoID     string    `json:"migratedIntoId,omitempty"`  // Non-empty when legacy duplicate shell was merged
-	PermissionVersion  int64     `json:"permissionVersion,omitempty"` // V1.2: bumped whenever scope/quota/limit/expiry/status changes
-	CreatedAt          time.Time `json:"createdAt"`
-	UpdatedAt          time.Time `json:"updatedAt"`
+	MemberID          string    `json:"memberId"`
+	OwnerID           string    `json:"ownerId"`
+	DisplayName       string    `json:"displayName"`
+	Anonymized        bool      `json:"anonymized"`
+	IsOwner           bool      `json:"isOwner"`
+	Status            string    `json:"status"` // whitelist | pending | paused | quota_locked | expired | blacklisted | revoked | deleted
+	AllowedNodes      []string  `json:"allowedNodes"`
+	DeviceLimit       int       `json:"deviceLimit"`
+	QuotaUnlimited    bool      `json:"quotaUnlimited"`
+	QuotaLimitBytes   int64     `json:"quotaLimitBytes"`
+	QuotaDisplayUnit  string    `json:"quotaDisplayUnit"`
+	QuotaDirection    string    `json:"quotaDirection"` // server_tx (default) | both
+	QuotaMode         string    `json:"quotaMode"`      // alert_only | auto_pause
+	QuotaTimezone     string    `json:"quotaTimezone"`
+	QuotaResetDay     int       `json:"quotaResetDay"`
+	Blacklisted       bool      `json:"blacklisted"`
+	PausedUntilUtc    time.Time `json:"pausedUntilUtc,omitempty"`
+	PausedUntilCycle  bool      `json:"pausedUntilCycle"`
+	PausedPeriodKey   string    `json:"pausedPeriodKey,omitempty"`
+	ExpiresAtUtc      time.Time `json:"expiresAtUtc,omitempty"`
+	QuotaLockedPeriod string    `json:"quotaLockedPeriod,omitempty"`
+	BreachNotifiedKey string    `json:"breachNotifiedKey,omitempty"`
+	LegacyMemberIDs   []string  `json:"legacyMemberIds,omitempty"`   // Preserves usage history across V1.1 owner consolidation
+	MigratedIntoID    string    `json:"migratedIntoId,omitempty"`    // Non-empty when legacy duplicate shell was merged
+	PermissionVersion int64     `json:"permissionVersion,omitempty"` // V1.2: bumped whenever scope/quota/limit/expiry/status changes
+	CreatedAt         time.Time `json:"createdAt"`
+	UpdatedAt         time.Time `json:"updatedAt"`
 }
 
 type MemberDevice struct {
@@ -249,7 +249,7 @@ type MemberDevice struct {
 	Label           string    `json:"label"`
 	Platform        string    `json:"platform,omitempty"` // android | ios | windows | macos | linux
 	IsOwner         bool      `json:"isOwner"`
-	Status          string    `json:"status"` // active | pending | paused | quota_locked | revoked | blacklisted
+	Status          string    `json:"status"`          // active | pending | paused | quota_locked | revoked | blacklisted
 	QuotaLimitBytes int64     `json:"quotaLimitBytes"` // 0 = inherit member quota
 	MultiSourceHint bool      `json:"multiSourceHint"`
 	CreatedAt       time.Time `json:"createdAt"`
@@ -257,6 +257,7 @@ type MemberDevice struct {
 }
 
 type PeerGrant struct {
+	FromDeviceCode   bool      `json:"-"`
 	GrantID          string    `json:"grantId"`
 	OwnerID          string    `json:"ownerId"`
 	MemberID         string    `json:"memberId"`
@@ -280,10 +281,15 @@ type PeerGrant struct {
 }
 
 type Invite struct {
+	CodeCleanupUtc    *time.Time `json:"-"`
+	Purpose           string
+	Tail              string
+	DeviceNote        string
+	PolicyStamp       string
 	InviteID          string            `json:"inviteId"`
 	InviteCode        string            `json:"inviteCode"`
-	Mode              string            `json:"mode,omitempty"`              // "" | "legacy" | "web_clash"
-	TicketHash        string            `json:"ticketHash,omitempty"`        // V1.2: SHA-256 hex of high-entropy web ticket
+	Mode              string            `json:"mode,omitempty"`       // "" | "legacy" | "web_clash"
+	TicketHash        string            `json:"ticketHash,omitempty"` // V1.2: SHA-256 hex of high-entropy web ticket
 	OwnerID           string            `json:"ownerId"`
 	MemberID          string            `json:"memberId"`
 	DisplayName       string            `json:"displayName"`
@@ -304,36 +310,36 @@ type Invite struct {
 }
 
 type PendingGuestRequest struct {
-	RequestID              string                                   `json:"requestId"`
-	OwnerID                string                                   `json:"ownerId"`
-	Mode                   string                                   `json:"mode,omitempty"` // "" | "legacy" | "web_clash" | "device_binding"
-	InviteID               string                                   `json:"inviteId,omitempty"`
-	BindingID              string                                   `json:"bindingId,omitempty"`
-	ForOwner               bool                                     `json:"forOwner"`
-	MemberID               string                                   `json:"memberId"`
-	DeviceLabel            string                                   `json:"deviceLabel"`
-	Platform               string                                   `json:"platform,omitempty"`
-	DeviceQuotaBytes       int64                                    `json:"deviceQuotaBytes,omitempty"`
-	ApprovedDeviceID       string                                   `json:"approvedDeviceId,omitempty"`
-	NodeKeys               map[string]string                        `json:"nodeKeys"`               // nodeKey -> publicKey
-	NodeRefs               map[string]string                        `json:"nodeRefs,omitempty"`     // opaque nodeRef -> nodeKey
-	Fingerprints           map[string]string                        `json:"fingerprints"`           // nodeKey -> shortFingerprint
-	PollToken              string                                   `json:"pollToken"`              // SHA-256 hex of pollToken
-	VerifyCode             string                                   `json:"verifyCode,omitempty"`   // V1.2: 8-digit random verify code
-	ClientRequestID        string                                   `json:"clientRequestId,omitempty"`
-	RequestDigest          string                                   `json:"requestDigest,omitempty"`
-	RequestVersion         int64                                    `json:"requestVersion,omitempty"`
-	PermissionVersion      int64                                    `json:"permissionVersion,omitempty"`
-	ConfigVersion          int64                                    `json:"configVersion,omitempty"`
-	Status                 string                                   `json:"status"` // pending_approval | approved | partial_failed | rejected | cancelled | expired
-	CancelReason           string                                   `json:"cancelReason,omitempty"`
-	ApprovedCfgs           []apiv1.NonSecretPeerConfig              `json:"approvedCfgs,omitempty"`
+	RequestID              string                                    `json:"requestId"`
+	OwnerID                string                                    `json:"ownerId"`
+	Mode                   string                                    `json:"mode,omitempty"` // "" | "legacy" | "web_clash" | "device_binding"
+	InviteID               string                                    `json:"inviteId,omitempty"`
+	BindingID              string                                    `json:"bindingId,omitempty"`
+	ForOwner               bool                                      `json:"forOwner"`
+	MemberID               string                                    `json:"memberId"`
+	DeviceLabel            string                                    `json:"deviceLabel"`
+	Platform               string                                    `json:"platform,omitempty"`
+	DeviceQuotaBytes       int64                                     `json:"deviceQuotaBytes,omitempty"`
+	ApprovedDeviceID       string                                    `json:"approvedDeviceId,omitempty"`
+	NodeKeys               map[string]string                         `json:"nodeKeys"`             // nodeKey -> publicKey
+	NodeRefs               map[string]string                         `json:"nodeRefs,omitempty"`   // opaque nodeRef -> nodeKey
+	Fingerprints           map[string]string                         `json:"fingerprints"`         // nodeKey -> shortFingerprint
+	PollToken              string                                    `json:"pollToken"`            // SHA-256 hex of pollToken
+	VerifyCode             string                                    `json:"verifyCode,omitempty"` // V1.2: 8-digit random verify code
+	ClientRequestID        string                                    `json:"clientRequestId,omitempty"`
+	RequestDigest          string                                    `json:"requestDigest,omitempty"`
+	RequestVersion         int64                                     `json:"requestVersion,omitempty"`
+	PermissionVersion      int64                                     `json:"permissionVersion,omitempty"`
+	ConfigVersion          int64                                     `json:"configVersion,omitempty"`
+	Status                 string                                    `json:"status"` // pending_approval | approved | partial_failed | rejected | cancelled | expired
+	CancelReason           string                                    `json:"cancelReason,omitempty"`
+	ApprovedCfgs           []apiv1.NonSecretPeerConfig               `json:"approvedCfgs,omitempty"`
 	NodeDelivery           map[string]apiv1.DeviceNodeDeliveryStatus `json:"nodeDelivery,omitempty"`
-	DeliveryExpiresAtUtc   time.Time                                `json:"deliveryExpiresAtUtc,omitempty"`
-	DeliveryRequestedAtUtc time.Time                                `json:"deliveryRequestedAtUtc,omitempty"`
-	LastDeliveryEvent      string                                   `json:"lastDeliveryEvent,omitempty"`
-	ExpiresAtUtc           time.Time                                `json:"expiresAtUtc"`
-	CreatedAt              time.Time                                `json:"createdAt"`
+	DeliveryExpiresAtUtc   time.Time                                 `json:"deliveryExpiresAtUtc,omitempty"`
+	DeliveryRequestedAtUtc time.Time                                 `json:"deliveryRequestedAtUtc,omitempty"`
+	LastDeliveryEvent      string                                    `json:"lastDeliveryEvent,omitempty"`
+	ExpiresAtUtc           time.Time                                 `json:"expiresAtUtc"`
+	CreatedAt              time.Time                                 `json:"createdAt"`
 }
 
 // DeviceBinding is a 5-minute single-use code for onboarding an owner laptop/phone or additional member device (V1.1 §3.3).
@@ -394,28 +400,28 @@ type Revocation struct {
 }
 
 type NodeBootstrapToken struct {
-	Token         string              `json:"token"`
-	OwnerID       string              `json:"ownerId"`
-	NodeKey       string              `json:"nodeKey"`
-	WGConfig      NodeWireGuardConfig `json:"wgConfig"`
-	ExpiresAtUtc  time.Time           `json:"expiresAtUtc"`
-	Consumed      bool                `json:"consumed"`
-	CreatedAt     time.Time           `json:"createdAt"`
+	Token        string              `json:"token"`
+	OwnerID      string              `json:"ownerId"`
+	NodeKey      string              `json:"nodeKey"`
+	WGConfig     NodeWireGuardConfig `json:"wgConfig"`
+	ExpiresAtUtc time.Time           `json:"expiresAtUtc"`
+	Consumed     bool                `json:"consumed"`
+	CreatedAt    time.Time           `json:"createdAt"`
 }
 
 type NodeAgent struct {
-	NodeAgentID      string    `json:"nodeAgentId"`
-	OwnerID          string    `json:"ownerId"`
-	NodeKey          string    `json:"nodeKey"`
-	AgentPublicKey   string    `json:"agentPublicKey"` // Base64 Ed25519
-	Mode             string    `json:"mode"`           // observe_only | managed
-	ConfigRevision   int64     `json:"configRevision"`
-	AppliedRevision  int64     `json:"appliedRevision"`
-	AgentVersion     string    `json:"agentVersion"`
-	LastHeartbeatAt  time.Time `json:"lastHeartbeatAt"`
-	Revoked          bool      `json:"revoked"`
-	CreatedAt        time.Time `json:"createdAt"`
-	UpdatedAt        time.Time `json:"updatedAt"`
+	NodeAgentID     string    `json:"nodeAgentId"`
+	OwnerID         string    `json:"ownerId"`
+	NodeKey         string    `json:"nodeKey"`
+	AgentPublicKey  string    `json:"agentPublicKey"` // Base64 Ed25519
+	Mode            string    `json:"mode"`           // observe_only | managed
+	ConfigRevision  int64     `json:"configRevision"`
+	AppliedRevision int64     `json:"appliedRevision"`
+	AgentVersion    string    `json:"agentVersion"`
+	LastHeartbeatAt time.Time `json:"lastHeartbeatAt"`
+	Revoked         bool      `json:"revoked"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 type ObservedPeer struct {
@@ -469,7 +475,7 @@ type NotificationSettings struct {
 	SMTPHost       string    `json:"smtpHost"`      // default "smtp.gmail.com"
 	SMTPPort       int       `json:"smtpPort"`      // default 587
 	SMTPUsername   string    `json:"smtpUsername"`
-	SMTPPassword   string    `json:"smtpPassword"`  // stored in Firestore/Secret Manager, never logged or returned
+	SMTPPassword   string    `json:"smtpPassword"` // stored in Firestore/Secret Manager, never logged or returned
 	RecipientEmail string    `json:"recipientEmail"`
 	WebhookEnabled bool      `json:"webhookEnabled"`
 	WebhookType    string    `json:"webhookType,omitempty"`

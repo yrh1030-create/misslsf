@@ -11,26 +11,26 @@ import (
 
 // Store is a thread-safe in-memory Repository implementation used in tests and local dev.
 type Store struct {
-	mu              sync.RWMutex
-	accounts        map[string]store.Account
-	pairings        map[string]store.PairingSession
-	devices         map[string]store.PairedDevice
-	nodes           map[string]store.BoundNode // key: ownerID + "|" + nodeKey
-	samples         map[string]store.MetricSample
-	policies        map[string]store.Policy            // key: ownerID + "|" + policyID
-	policyPeriods   map[string]store.PolicyPeriodState // key: ownerID + "|" + policyID + "|" + periodKey
-	powerActions    map[string]store.PowerAction       // key: ownerID + "|" + actionKey
-	members         map[string]store.Member            // key: ownerID + "|" + memberID
-	memberDevices   map[string]store.MemberDevice      // key: ownerID + "|" + deviceID
-	peerGrants      map[string]store.PeerGrant         // key: ownerID + "|" + grantID
-	invites         map[string]store.Invite            // key: inviteID
-	invitesByCode   map[string]string                  // code -> inviteID
-	guestRequests   map[string]store.PendingGuestRequest
-	revocations     map[string]store.Revocation // key: revocationID
-	bootstrapTokens map[string]store.NodeBootstrapToken
-	nodeAgents      map[string]store.NodeAgent    // key: nodeAgentID
-	observedPeers   map[string]store.ObservedPeer // key: ownerID + "|" + nodeKey + "|" + pubKey
-	peerUsage       map[string]store.PeerUsageRecord
+	mu                 sync.RWMutex
+	accounts           map[string]store.Account
+	pairings           map[string]store.PairingSession
+	devices            map[string]store.PairedDevice
+	nodes              map[string]store.BoundNode // key: ownerID + "|" + nodeKey
+	samples            map[string]store.MetricSample
+	policies           map[string]store.Policy            // key: ownerID + "|" + policyID
+	policyPeriods      map[string]store.PolicyPeriodState // key: ownerID + "|" + policyID + "|" + periodKey
+	powerActions       map[string]store.PowerAction       // key: ownerID + "|" + actionKey
+	members            map[string]store.Member            // key: ownerID + "|" + memberID
+	memberDevices      map[string]store.MemberDevice      // key: ownerID + "|" + deviceID
+	peerGrants         map[string]store.PeerGrant         // key: ownerID + "|" + grantID
+	invites            map[string]store.Invite            // key: inviteID
+	invitesByCode      map[string]string                  // code -> inviteID
+	guestRequests      map[string]store.PendingGuestRequest
+	revocations        map[string]store.Revocation // key: revocationID
+	bootstrapTokens    map[string]store.NodeBootstrapToken
+	nodeAgents         map[string]store.NodeAgent    // key: nodeAgentID
+	observedPeers      map[string]store.ObservedPeer // key: ownerID + "|" + nodeKey + "|" + pubKey
+	peerUsage          map[string]store.PeerUsageRecord
 	auditEvents        map[string][]store.AuditEvent // ownerID -> []AuditEvent
 	notifySettings     map[string]store.NotificationSettings
 	deviceBindings     map[string]store.DeviceBinding
@@ -664,7 +664,7 @@ func (s *Store) ConsumeNodeBootstrapToken(_ context.Context, token string, now t
 func (s *Store) SaveNodeAgent(_ context.Context, ag store.NodeAgent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.nodeAgents[ag.NodeAgentID] = ag
+	s.nodeAgents[ag.NodeAgentID] = store.KeepRevision(s.nodeAgents[ag.NodeAgentID], ag)
 	return nil
 }
 

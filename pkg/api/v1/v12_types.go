@@ -45,6 +45,8 @@ type GuestV2ApplicationRequest struct {
 }
 
 type WebNodeProgressDTO struct {
+	AppliedRevision   int64  `json:"appliedRevision,omitempty"`
+	RequiredRevision  int64  `json:"requiredRevision,omitempty"`
 	NodeRef           string `json:"nodeRef"`
 	NodeKey           string `json:"nodeKey,omitempty"` // populated ONLY on owner-authenticated endpoints
 	NodeAlias         string `json:"nodeAlias"`

@@ -176,6 +176,19 @@ class ApiClient(
     suspend fun retryDeviceNode(acc: AccountProfile, requestId: String, nodeKey: String): DevicePollV11ResponseDto =
         authedPost(acc, "/api/v1/members/device-requests/$requestId/retry-node", json.encodeToString(RetryDeviceNodeRequestDto(nodeKey)))
 
+    suspend fun issueCode(acc: AccountProfile, body: IssueCodeDto): DeviceCodeDto =
+        authedPost(acc, "/api/v3/device-codes", json.encodeToString(body))
+
+    suspend fun codeInfo(acc: AccountProfile, id: String): DeviceCodeDto =
+        authedGet(acc, "/api/v3/device-codes/$id")
+
+    suspend fun codeList(acc: AccountProfile): CodeListDto =
+        authedGet(acc, "/api/v3/device-codes")
+
+    suspend fun revokeCode(acc: AccountProfile, id: String) {
+        authedPostRaw(acc, "/api/v3/device-codes/$id/revoke", "{}")
+    }
+
     suspend fun createInvite(acc: AccountProfile, body: CreateInviteRequestDto): InviteDto =
         authedPost(acc, "/api/v1/members/invites", json.encodeToString(body))
 

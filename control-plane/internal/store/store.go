@@ -16,6 +16,8 @@ var (
 // Repository defines all persistence operations for the control plane.
 // Implementations: memstore (tests & local dev) and firestore (production Cloud Run).
 type Repository interface {
+	ExpireDeviceCodes(ctx context.Context, owner string, now time.Time) error
+	DeviceTransaction(context.Context, CodeRead, func(*CodeState) error) error
 	// Accounts & Auth
 	UpsertAccount(ctx context.Context, acc Account) error
 	GetAccount(ctx context.Context, ownerID string) (Account, error)
