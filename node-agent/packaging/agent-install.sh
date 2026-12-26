@@ -86,7 +86,7 @@ Restart=always
 RestartSec=5
 NoNewPrivileges=false
 ProtectSystem=strict
-ReadWritePaths=/var/lib/misslsf-agent
+ReadWritePaths=/var/lib/misslsf-agent /etc/wireguard
 
 [Install]
 WantedBy=multi-user.target
