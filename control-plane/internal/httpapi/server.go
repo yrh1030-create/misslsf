@@ -151,7 +151,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/members/agents/bootstrap", s.withDeviceAuth(s.handleNodeAgentBootstrap))
 	s.mux.HandleFunc("POST /api/v1/members/agents/enable-whitelist", s.withDeviceAuth(s.handleEnableWhitelist))
 
-	// Events, Sanitized CSV, Notifications (Gmail SMTP), Billing Links & Unbind
+	// Events, Lightweight Alerts Summary, Sanitized CSV, Notifications (Gmail SMTP), Billing Links & Unbind
+	s.mux.HandleFunc("GET /api/v1/alerts/summary", s.withDeviceAuth(s.handleAlertsSummary))
 	s.mux.HandleFunc("GET /api/v1/events", s.withDeviceAuth(s.handleListEvents))
 	s.mux.HandleFunc("POST /api/v1/events/read", s.withDeviceAuth(s.handleMarkEventsRead))
 	s.mux.HandleFunc("GET /api/v1/events/export.csv", s.withDeviceAuth(s.handleExportCSV))
@@ -564,14 +565,20 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, claims 
 		win, _ = period.WindowAt(spec, now)
 	}
 
-	nodes, _ := s.repo.ListNodes(r.Context(), claims.OwnerID)
-	policies, _ := s.repo.ListPolicies(r.Context(), claims.OwnerID)
-	events, _ := s.repo.ListAuditEvents(r.Context(), claims.OwnerID, 200)
-	unread := 0
-	for _, ev := range events {
-		if !ev.Read {
-			unread++
-		}
+	nodes, err := s.repo.ListNodes(r.Context(), claims.OwnerID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "NODES_UNAVAILABLE", "节点列表查询失败，请稍后重试")
+		return
+	}
+	policies, err := s.repo.ListPolicies(r.Context(), claims.OwnerID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "POLICIES_UNAVAILABLE", "策略列表查询失败，请稍后重试")
+		return
+	}
+	unread, err := s.repo.CountUnreadAuditEvents(r.Context(), claims.OwnerID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "ALERTS_UNAVAILABLE", err.Error())
+		return
 	}
 
 	// Unique-instance aggregation (PRD §3: never double-count across overlapping policies!)
@@ -1210,6 +1217,51 @@ func (s *Server) handleAgentUsage(w http.ResponseWriter, r *http.Request, ag sto
 
 // --- Audit, Notifications (Gmail First-Class), Billing & Cron ---
 
+func toAuditEventDTO(ev store.AuditEvent) apiv1.AuditEventDTO {
+	dto := apiv1.AuditEventDTO{
+		EventID:      ev.EventID,
+		TimestampUtc: ev.TimestampUtc.Format(time.RFC3339),
+		Category:     ev.Category,
+		Severity:     ev.Severity,
+		NodeAlias:    ev.NodeAlias,
+		PeriodKey:    ev.PeriodKey,
+		Direction:    ev.Direction,
+		Action:       ev.Action,
+		Result:       ev.Result,
+		Message:      ev.Message,
+		Read:         ev.Read,
+	}
+	if ev.Bytes > 0 {
+		dto.Bytes = units.BytesToDecimalString(ev.Bytes)
+	}
+	return dto
+}
+
+func (s *Server) handleAlertsSummary(w http.ResponseWriter, r *http.Request, claims auth.DeviceClaims) {
+	now := s.nowFunc()
+	unread, err := s.repo.CountUnreadAuditEvents(r.Context(), claims.OwnerID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "ALERTS_UNAVAILABLE", err.Error())
+		return
+	}
+	resp := apiv1.AlertsSummaryResponse{
+		UnreadCount:   unread,
+		ServerTimeUtc: now.Format(time.RFC3339),
+	}
+	if unread > 0 {
+		latest, err := s.repo.GetLatestUnreadAuditEvent(r.Context(), claims.OwnerID)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "ALERTS_UNAVAILABLE", err.Error())
+			return
+		}
+		if latest != nil {
+			dto := toAuditEventDTO(*latest)
+			resp.LatestUnread = &dto
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request, claims auth.DeviceClaims) {
 	limit := 100
 	if q := r.URL.Query().Get("limit"); q != "" {
@@ -1217,26 +1269,14 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request, claims
 			limit = v
 		}
 	}
-	evs, _ := s.repo.ListAuditEvents(r.Context(), claims.OwnerID, limit)
+	evs, err := s.repo.ListAuditEvents(r.Context(), claims.OwnerID, limit)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "EVENTS_UNAVAILABLE", err.Error())
+		return
+	}
 	out := make([]apiv1.AuditEventDTO, 0, len(evs))
 	for _, ev := range evs {
-		dto := apiv1.AuditEventDTO{
-			EventID:      ev.EventID,
-			TimestampUtc: ev.TimestampUtc.Format(time.RFC3339),
-			Category:     ev.Category,
-			Severity:     ev.Severity,
-			NodeAlias:    ev.NodeAlias,
-			PeriodKey:    ev.PeriodKey,
-			Direction:    ev.Direction,
-			Action:       ev.Action,
-			Result:       ev.Result,
-			Message:      ev.Message,
-			Read:         ev.Read,
-		}
-		if ev.Bytes > 0 {
-			dto.Bytes = units.BytesToDecimalString(ev.Bytes)
-		}
-		out = append(out, dto)
+		out = append(out, toAuditEventDTO(ev))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": out})
 }

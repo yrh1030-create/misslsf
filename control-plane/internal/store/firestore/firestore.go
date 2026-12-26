@@ -11,6 +11,7 @@ import (
 	"time"
 
 	cfirestore "cloud.google.com/go/firestore"
+	"cloud.google.com/go/firestore/apiv1/firestorepb"
 	"github.com/misslsf/misslsf/control-plane/internal/store"
 	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
@@ -1109,6 +1110,44 @@ func (s *Store) ListAuditEvents(ctx context.Context, ownerID string, limit int) 
 		}
 	}
 	return out, nil
+}
+
+func (s *Store) CountUnreadAuditEvents(ctx context.Context, ownerID string) (int, error) {
+	q := s.ownerSub(ownerID, "audit_events").Where("Read", "==", false)
+	res, err := q.NewAggregationQuery().WithCount("unread").Get(ctx)
+	if err != nil {
+		return 0, err
+	}
+	raw, ok := res["unread"]
+	if !ok {
+		return 0, nil
+	}
+	val, ok := raw.(*firestorepb.Value)
+	if !ok {
+		return 0, fmt.Errorf("unexpected unread count aggregation type %T", raw)
+	}
+	return int(val.GetIntegerValue()), nil
+}
+
+func (s *Store) GetLatestUnreadAuditEvent(ctx context.Context, ownerID string) (*store.AuditEvent, error) {
+	it := s.ownerSub(ownerID, "audit_events").
+		Where("Read", "==", false).
+		OrderBy("TimestampUtc", cfirestore.Desc).
+		Limit(1).
+		Documents(ctx)
+	defer it.Stop()
+	snap, err := it.Next()
+	if errors.Is(err, iterator.Done) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ev store.AuditEvent
+	if err := snap.DataTo(&ev); err != nil {
+		return nil, err
+	}
+	return &ev, nil
 }
 
 func (s *Store) MarkAuditEventsRead(ctx context.Context, ownerID string) error {

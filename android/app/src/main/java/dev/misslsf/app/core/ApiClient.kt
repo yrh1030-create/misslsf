@@ -248,6 +248,9 @@ class ApiClient(
         authedPostRaw(acc, "/api/v1/members/agents/enable-whitelist", """{"nodeKey":"$nodeKey","confirmed":true}""")
     }
 
+    suspend fun getAlertsSummary(acc: AccountProfile): AlertsSummaryResponseDto =
+        authedGet(acc, "/api/v1/alerts/summary")
+
     suspend fun listEvents(acc: AccountProfile): AuditEventsListResponseDto =
         authedGet(acc, "/api/v1/events?limit=200")
 

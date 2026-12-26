@@ -578,6 +578,12 @@ type AuditEventDTO struct {
 	Read         bool   `json:"read"`
 }
 
+type AlertsSummaryResponse struct {
+	UnreadCount   int            `json:"unreadCount"`
+	LatestUnread  *AuditEventDTO `json:"latestUnread,omitempty"`
+	ServerTimeUtc string         `json:"serverTimeUtc"`
+}
+
 type NotificationSettingsDTO struct {
 	EmailEnabled   bool   `json:"emailEnabled"`
 	EmailProvider  string `json:"emailProvider"` // gmail | custom_smtp

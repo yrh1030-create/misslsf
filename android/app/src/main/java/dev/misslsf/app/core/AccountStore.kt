@@ -109,11 +109,23 @@ class AccountStore(private val context: Context) : CredentialStore {
     @Synchronized
     fun removeAccount(connectionId: String) {
         val remaining = listAccounts().filterNot { it.connectionId == connectionId }
-        prefs.edit().putString("accounts_json", json.encodeToString(remaining)).commit()
+        prefs.edit()
+            .putString("accounts_json", json.encodeToString(remaining))
+            .remove("last_notified_event_${safeName(connectionId)}")
+            .commit()
         File(cacheDir, "dash_${safeName(connectionId)}.json").delete()
         if (getActiveAccountId() == connectionId) {
             setActiveAccountId(remaining.firstOrNull()?.connectionId)
         }
+    }
+
+    @Synchronized
+    fun getLastNotifiedEventId(connectionId: String): String? =
+        prefs.getString("last_notified_event_${safeName(connectionId)}", null)
+
+    @Synchronized
+    fun setLastNotifiedEventId(connectionId: String, eventId: String) {
+        prefs.edit().putString("last_notified_event_${safeName(connectionId)}", eventId).commit()
     }
 
     fun saveCachedDashboard(connectionId: String, dash: DashboardResponseDto) {

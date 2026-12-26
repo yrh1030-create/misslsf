@@ -622,6 +622,13 @@ data class AuditEventDto(
 data class AuditEventsListResponseDto(val events: List<AuditEventDto> = emptyList())
 
 @Serializable
+data class AlertsSummaryResponseDto(
+    val unreadCount: Int = 0,
+    val latestUnread: AuditEventDto? = null,
+    val serverTimeUtc: String = ""
+)
+
+@Serializable
 data class NotificationSettingsDto(
     val emailEnabled: Boolean = false,
     val emailProvider: String = "gmail",

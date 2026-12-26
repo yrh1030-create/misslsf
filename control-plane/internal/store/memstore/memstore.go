@@ -796,6 +796,35 @@ func (s *Store) ListAuditEvents(_ context.Context, ownerID string, limit int) ([
 	return cp, nil
 }
 
+func (s *Store) CountUnreadAuditEvents(_ context.Context, ownerID string) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	n := 0
+	for _, ev := range s.auditEvents[ownerID] {
+		if !ev.Read {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (s *Store) GetLatestUnreadAuditEvent(_ context.Context, ownerID string) (*store.AuditEvent, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var latest *store.AuditEvent
+	for i := range s.auditEvents[ownerID] {
+		ev := s.auditEvents[ownerID][i]
+		if ev.Read {
+			continue
+		}
+		if latest == nil || ev.TimestampUtc.After(latest.TimestampUtc) {
+			cp := ev
+			latest = &cp
+		}
+	}
+	return latest, nil
+}
+
 func (s *Store) MarkAuditEventsRead(_ context.Context, ownerID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

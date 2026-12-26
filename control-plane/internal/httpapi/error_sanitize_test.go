@@ -39,9 +39,17 @@ func TestSanitizeUserErrorHidesRPCAndInternalLinks(t *testing.T) {
 
 func TestFirestoreIndexesManifestCoversAllCompositeQueries(t *testing.T) {
 	manifestPath := filepath.Join("..", "..", "..", "deploy", "firestore.indexes.json")
+	rootPath := filepath.Join("..", "..", "..", "firestore.indexes.json")
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil {
-		t.Fatalf("failed to read firestore.indexes.json: %v", err)
+		t.Fatalf("failed to read deploy/firestore.indexes.json: %v", err)
+	}
+	rootRaw, err := os.ReadFile(rootPath)
+	if err != nil {
+		t.Fatalf("failed to read root firestore.indexes.json: %v", err)
+	}
+	if strings.TrimSpace(string(raw)) != strings.TrimSpace(string(rootRaw)) {
+		t.Fatalf("root firestore.indexes.json and deploy/firestore.indexes.json diverged")
 	}
 	var parsed struct {
 		Indexes []struct {
@@ -60,6 +68,7 @@ func TestFirestoreIndexesManifestCoversAllCompositeQueries(t *testing.T) {
 	hasNodeAgents3 := false
 	hasNodeAgents2 := false
 	hasGuestReqStatus := false
+	hasAuditUnreadLatest := false
 	for _, idx := range parsed.Indexes {
 		if idx.CollectionGroup == "usage_buckets" && len(idx.Fields) == 2 &&
 			idx.Fields[0].FieldPath == "nodeKey" && idx.Fields[0].Order == "ASCENDING" &&
@@ -78,9 +87,14 @@ func TestFirestoreIndexesManifestCoversAllCompositeQueries(t *testing.T) {
 			idx.Fields[0].FieldPath == "OwnerID" && idx.Fields[1].FieldPath == "Status" {
 			hasGuestReqStatus = true
 		}
+		if idx.CollectionGroup == "audit_events" && len(idx.Fields) == 2 &&
+			idx.Fields[0].FieldPath == "Read" && idx.Fields[0].Order == "ASCENDING" &&
+			idx.Fields[1].FieldPath == "TimestampUtc" && idx.Fields[1].Order == "DESCENDING" {
+			hasAuditUnreadLatest = true
+		}
 	}
-	if !hasUsageBuckets || !hasNodeAgents3 || !hasNodeAgents2 || !hasGuestReqStatus {
-		t.Fatalf("missing required composite indexes: usageBuckets=%v nodeAgents3=%v nodeAgents2=%v guestReq=%v",
-			hasUsageBuckets, hasNodeAgents3, hasNodeAgents2, hasGuestReqStatus)
+	if !hasUsageBuckets || !hasNodeAgents3 || !hasNodeAgents2 || !hasGuestReqStatus || !hasAuditUnreadLatest {
+		t.Fatalf("missing required composite indexes: usageBuckets=%v nodeAgents3=%v nodeAgents2=%v guestReq=%v auditUnreadLatest=%v",
+			hasUsageBuckets, hasNodeAgents3, hasNodeAgents2, hasGuestReqStatus, hasAuditUnreadLatest)
 	}
 }

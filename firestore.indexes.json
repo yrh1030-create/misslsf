@@ -59,6 +59,20 @@
           "order": "ASCENDING"
         }
       ]
+    },
+    {
+      "collectionGroup": "audit_events",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "Read",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "TimestampUtc",
+          "order": "DESCENDING"
+        }
+      ]
     }
   ],
   "fieldOverrides": [

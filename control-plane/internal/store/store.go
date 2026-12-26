@@ -116,6 +116,8 @@ type Repository interface {
 	// Audit Events, Notification Settings & Idempotency
 	AppendAuditEvent(ctx context.Context, ev AuditEvent) error
 	ListAuditEvents(ctx context.Context, ownerID string, limit int) ([]AuditEvent, error)
+	CountUnreadAuditEvents(ctx context.Context, ownerID string) (int, error)
+	GetLatestUnreadAuditEvent(ctx context.Context, ownerID string) (*AuditEvent, error)
 	MarkAuditEventsRead(ctx context.Context, ownerID string) error
 
 	SaveNotificationSettings(ctx context.Context, cfg NotificationSettings) error
