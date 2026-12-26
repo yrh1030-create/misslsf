@@ -1,6 +1,6 @@
 package v1
 
-const APIVersionV13 = "1.3.3"
+const APIVersionV13 = "1.3.4"
 const DeviceCodeV3 = "device_code_v3"
 
 type IssueDeviceCode struct {

@@ -1,4 +1,4 @@
-"""v1.3.3 staged rollout. No VM, IAM or billing changes. Preview by default."""
+"""v1.3.4 staged rollout. No VM, IAM or billing changes. Preview by default."""
 import argparse
 import json
 import os
@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 REGION = os.getenv("MISSLSF_REGION", "us-west1")
 SERVICE = os.getenv("MISSLSF_SERVICE_NAME", "misslsf-control")
 JOB = os.getenv("MISSLSF_SCHEDULER_JOB", "misslsf-minute-tick")
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 
 
 def run(*cmd):
@@ -32,7 +32,7 @@ def main():
     args = parser.parse_args()
     project = run("gcloud", "config", "get-value", "project")
     require(project and project != "(unset)", "请先选择项目")
-    statefile = pathlib.Path.home() / f".{project}-{REGION}-{SERVICE}-133.json"
+    statefile = pathlib.Path.home() / f".{project}-{REGION}-{SERVICE}-134.json"
 
     def gc(*cmd):
         return run("gcloud", *cmd, "--project", project)

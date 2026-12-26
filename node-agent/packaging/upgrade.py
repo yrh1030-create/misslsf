@@ -16,7 +16,7 @@ UNIT = "misslsf-agent.service"
 DATA = Path("/var/lib/misslsf-agent")
 LIVE = Path("/usr/local/bin/misslsf-agent")
 HERE = Path(__file__).resolve().parent
-SAVED = Path("/var/backups/misslsf-v1.3.3")
+SAVED = Path("/var/backups/misslsf-v1.3.4")
 BINARY = HERE / "misslsf-agent"
 LIVE_HELPER = Path("/usr/local/bin/misslsf-wg-helper")
 HELPER = HERE / "misslsf-wg-helper"
@@ -141,7 +141,7 @@ def main():
     secure_helper()
     try:
         replace(BINARY)
-        require(run(str(LIVE), "--version") == "1.3.3", "新版本号不符")
+        require(run(str(LIVE), "--version") == "1.3.4", "新版本号不符")
     except (Exception, SystemExit):
         replace(old)
         raise
