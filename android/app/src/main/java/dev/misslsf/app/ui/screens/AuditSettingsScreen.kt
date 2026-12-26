@@ -99,7 +99,7 @@ fun AuditSettingsScreen(
             footer = "显示最近一次同步结果。积压为节点本地待传条数，旧版未提供的数据标为未知。"
         ) {
             IOSRow(title = "Android", value = dev.misslsf.app.BuildConfig.VERSION_NAME,
-                subtitle = "作者 misslsf · 1.3.3 由 Claude 修改",
+                subtitle = "作者 misslsf · Gemini 施工 · Claude 定稿",
                 icon = Icons.Rounded.PhoneAndroid, iconBg = c.blue)
             IOSDivider(startIndent = 58.dp)
             IOSRow(title = "云端服务", value = uh?.apiVersion.orEmpty().ifBlank { "未知" },

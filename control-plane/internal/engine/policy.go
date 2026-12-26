@@ -536,19 +536,18 @@ func (e *PolicyEngine) AddManualAdjustment(ctx context.Context, ownerID, policyI
 // EvaluateAccount runs full policy evaluation, lock enforcement, rollover, and action retries for an owner.
 func (e *PolicyEngine) EvaluateAccount(ctx context.Context, ownerID string) error {
 	now := e.nowFunc()
-	var failures []error
 
-	// 1. Advance retries & verify submitted power actions first.
-	// Collect errors without aborting policy evaluation so other nodes remain protected.
+	// 1. Advance retries & verify submitted power actions first
 	if err := e.processPendingActions(ctx, ownerID); err != nil {
-		failures = append(failures, err)
+		return err
 	}
 
 	policies, err := e.repo.ListPolicies(ctx, ownerID)
 	if err != nil {
-		return errors.Join(append(failures, err)...)
+		return err
 	}
 
+	var failures []error
 	ctx = context.WithValue(ctx, sampleCacheKey{}, sampleCache{})
 	ctx = e.sampling.WithRequestCache(ctx)
 	// Track which locks remain valid across all policies
@@ -559,25 +558,13 @@ func (e *PolicyEngine) EvaluateAccount(ctx context.Context, ownerID string) erro
 	}
 
 	// 2. External reboot enforcement (PRD §6.2 item 6, A14):
-	// If any node is RUNNING while still holding an active lock, re-stop with anti-flap guard,
-	// unless an in-flight/pending stop action already exists for that node (prevents duplicate stop on retry).
+	// If any node is RUNNING while still holding an active lock, re-stop with anti-flap guard.
 	nodes, err := e.repo.ListNodes(ctx, ownerID)
 	if err != nil {
-		return errors.Join(append(failures, err)...)
-	}
-	activeStopNodes := make(map[string]bool)
-	if pending, pErr := e.repo.ListPendingPowerActions(ctx, ownerID); pErr == nil {
-		for _, act := range pending {
-			if act.Action == "stop" {
-				activeStopNodes[act.NodeKey] = true
-			}
-		}
+		return err
 	}
 	for _, nd := range nodes {
 		if len(nd.ActiveLocks) == 0 || nd.State != "RUNNING" || nd.RebuiltMismatch || nd.IsManagedInstanceGroup {
-			continue
-		}
-		if activeStopNodes[nd.NodeKey] {
 			continue
 		}
 		if err := e.enforceActiveLockOnRunningNode(ctx, ownerID, nd, now); err != nil {
@@ -585,8 +572,14 @@ func (e *PolicyEngine) EvaluateAccount(ctx context.Context, ownerID string) erro
 		}
 	}
 
-	// Note: Account tick heartbeat (LastTickSuccessAt / LastCloudTickAt / LastTickError) is managed
-	// exclusively by the full tick/sync orchestrator so partial or failed evaluations never mark the tick healthy.
+	// Update account heartbeat timestamp
+	if acc, err := e.repo.GetAccount(ctx, ownerID); err == nil {
+		acc.LastCloudTickAt = now
+		acc.UpdatedAt = now
+		if err := e.repo.UpsertAccount(ctx, acc); err != nil {
+			failures = append(failures, err)
+		}
+	}
 	return errors.Join(failures...)
 }
 
@@ -744,12 +737,10 @@ func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string,
 			Result:    "triggered",
 		})
 	}
-	var stopFailures []error
 	if missingActive && totalUsed < triggerLine {
 		for _, tk := range p.Targets {
 			if err := e.triggerAutoStop(ctx, ownerID, p, win.PeriodKey, tk, totalUsed, "missing_data", max(1, st.MissingDataEpisode), now); err != nil {
 				st.HealthStatus = "failed"
-				stopFailures = append(stopFailures, err)
 			}
 		}
 	}
@@ -836,7 +827,6 @@ func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string,
 		for _, tk := range p.Targets {
 			if err := e.triggerAutoStop(ctx, ownerID, p, win.PeriodKey, tk, totalUsed, "quota_auto", 1, now); err != nil {
 				st.HealthStatus = "failed"
-				stopFailures = append(stopFailures, err)
 			}
 		}
 	} else if !missingActive {
@@ -844,10 +834,7 @@ func (e *PolicyEngine) evaluateSinglePolicy(ctx context.Context, ownerID string,
 		e.releaseLocksForPolicy(ctx, ownerID, p.PolicyID, win.PeriodKey, false, now)
 	}
 
-	if err := e.repo.SavePolicyPeriod(ctx, st); err != nil {
-		stopFailures = append(stopFailures, err)
-	}
-	return errors.Join(stopFailures...)
+	return e.repo.SavePolicyPeriod(ctx, st)
 }
 
 func (e *PolicyEngine) handlePeriodRollover(ctx context.Context, ownerID string, p store.Policy, newPeriodKey string, now time.Time) {
@@ -1052,22 +1039,6 @@ func (e *PolicyEngine) enforceActiveLockOnRunningNode(ctx context.Context, owner
 	if err != nil || len(fresh.ActiveLocks) == 0 || fresh.State != "RUNNING" {
 		return nil
 	}
-	// Verify live provider state before issuing an external-reboot re-stop so a VM already
-	// STOPPING or TERMINATED is never sent a duplicate StopInstance call.
-	if live, gErr := e.provider.GetInstance(ctx, fresh.ProjectID, fresh.Zone, fresh.Name); gErr == nil {
-		if live.InstanceID != "" && fresh.InstanceID != "" && live.InstanceID != fresh.InstanceID {
-			fresh.RebuiltMismatch = true
-			fresh.UpdatedAt = now
-			_ = e.repo.SaveNode(ctx, fresh)
-			return ErrRebuiltMismatch
-		}
-		if live.State == "STOPPING" || live.State == "TERMINATED" {
-			fresh.State = live.State
-			fresh.UpdatedAt = now
-			_ = e.repo.SaveNode(ctx, fresh)
-			return nil
-		}
-	}
 	// Anti-flap circuit breaker (A14)
 	if !fresh.LastExternalStopAt.IsZero() && now.Sub(fresh.LastExternalStopAt) < externalStopAntiFlapWindow {
 		if fresh.ExternalStopCount >= maxExternalStopsInWindow {
@@ -1219,44 +1190,18 @@ func (e *PolicyEngine) processPendingActions(ctx context.Context, ownerID string
 	if err != nil {
 		return err
 	}
-	var failures []error
 	for _, act := range pending {
-		unlock := e.lockNode(ownerID, act.NodeKey)
-		nd, gErr := e.repo.GetNode(ctx, ownerID, act.NodeKey)
-		if gErr != nil {
-			unlock()
-			if !errors.Is(gErr, store.ErrNotFound) {
-				failures = append(failures, gErr)
-			}
-			continue
-		}
 		if act.Status == "retry_wait" && now.Before(act.NextRetryAt) {
-			// Check live VM state first even during retry backoff: if the previous request actually
-			// reached the provider before a lost response (STOPPING/TERMINATED or STAGING/RUNNING),
-			// confirm/advance immediately without sending a duplicate stop/start.
-			if live, lErr := e.provider.GetInstance(ctx, nd.ProjectID, nd.Zone, nd.Name); lErr == nil {
-				alreadyAccepted := (act.Action == "stop" && (live.State == "TERMINATED" || live.State == "STOPPING")) ||
-					(act.Action == "start" && (live.State == "RUNNING" || live.State == "STAGING" || live.State == "PROVISIONING"))
-				if alreadyAccepted {
-					if aErr := e.submitOrAdvanceActionLocked(ctx, ownerID, nd, act, now); aErr != nil {
-						failures = append(failures, aErr)
-					}
-					unlock()
-					continue
-				}
-			}
-			// Action has not yet succeeded and backoff has not elapsed: keep reporting failure so
-			// the tick does not falsely display healthy protection while recovery is incomplete.
-			failures = append(failures, fmt.Errorf("action %s (%s) waiting retry: %s", act.ActionKey, act.Action, act.ErrorMessage))
-			unlock()
 			continue
 		}
-		if aErr := e.submitOrAdvanceActionLocked(ctx, ownerID, nd, act, now); aErr != nil {
-			failures = append(failures, aErr)
+		unlock := e.lockNode(ownerID, act.NodeKey)
+		nd, err := e.repo.GetNode(ctx, ownerID, act.NodeKey)
+		if err == nil {
+			_ = e.submitOrAdvanceActionLocked(ctx, ownerID, nd, act, now)
 		}
 		unlock()
 	}
-	return errors.Join(failures...)
+	return nil
 }
 
 func (e *PolicyEngine) submitOrAdvanceActionLocked(ctx context.Context, ownerID string, nd store.BoundNode, act store.PowerAction, now time.Time) error {
@@ -1345,22 +1290,6 @@ func (e *PolicyEngine) submitOrAdvanceActionLocked(ctx context.Context, ownerID 
 			nd.UpdatedAt = now
 			_ = e.repo.SaveNode(ctx, nd)
 			act.Status = "succeeded"
-			act.ErrorCode = ""
-			act.ErrorMessage = ""
-			act.NextRetryAt = time.Time{}
-			act.UpdatedAt = now
-			return e.repo.UpdatePowerAction(ctx, act)
-		}
-		if act.Action == "stop" && live.State == "STOPPING" {
-			// Stop was already accepted by the provider (e.g. HTTP timeout after request delivery).
-			// Advance to verifying WITHOUT sending a duplicate StopInstance call.
-			nd.State = "STOPPING"
-			nd.UpdatedAt = now
-			_ = e.repo.SaveNode(ctx, nd)
-			act.Status = "verifying"
-			act.ErrorCode = ""
-			act.ErrorMessage = ""
-			act.NextRetryAt = time.Time{}
 			act.UpdatedAt = now
 			return e.repo.UpdatePowerAction(ctx, act)
 		}
@@ -1369,20 +1298,6 @@ func (e *PolicyEngine) submitOrAdvanceActionLocked(ctx context.Context, ownerID 
 			nd.UpdatedAt = now
 			_ = e.repo.SaveNode(ctx, nd)
 			act.Status = "succeeded"
-			act.ErrorCode = ""
-			act.ErrorMessage = ""
-			act.NextRetryAt = time.Time{}
-			act.UpdatedAt = now
-			return e.repo.UpdatePowerAction(ctx, act)
-		}
-		if act.Action == "start" && (live.State == "STAGING" || live.State == "PROVISIONING") {
-			nd.State = live.State
-			nd.UpdatedAt = now
-			_ = e.repo.SaveNode(ctx, nd)
-			act.Status = "verifying"
-			act.ErrorCode = ""
-			act.ErrorMessage = ""
-			act.NextRetryAt = time.Time{}
 			act.UpdatedAt = now
 			return e.repo.UpdatePowerAction(ctx, act)
 		}

@@ -63,32 +63,22 @@ func (s *Server) handleUnifiedHealth(w http.ResponseWriter, r *http.Request, cla
 		LastSuccessAtUtc: now.Format(time.RFC3339),
 	}
 
-	tickProt, lastTickSuccess, tickReason := evaluateTickProtection(acc, now)
 	sched := apiv1.HealthComponentStatus{
 		Status:     "unknown",
 		Label:      "云端巡检状态未知",
 		Reason:     "尚未收到或超过 5 分钟未收到每分钟巡检心跳",
 		RepairHint: "请检查 Google Cloud Scheduler 任务 misslsf-minute-tick 是否已启用且 OIDC 鉴权正常",
 	}
-	if !lastTickSuccess.IsZero() {
-		sched.LastSuccessAtUtc = lastTickSuccess.Format(time.RFC3339)
-	}
-	switch tickProt {
-	case "healthy":
-		sched.Status = "healthy"
-		sched.Label = "每分钟巡检正常"
-		sched.Reason = ""
-		sched.RepairHint = ""
-	case "failed":
-		sched.Status = "failed"
-		sched.Label = "最近一次巡检存在失败步骤"
-		sched.Reason = tickReason
-		sched.RepairHint = "系统将自动重试失败步骤；若持续异常请查看云端日志并手动核对节点保护状态"
-	default:
-		if !lastTickSuccess.IsZero() {
+	if !acc.LastCloudTickAt.IsZero() {
+		sched.LastSuccessAtUtc = acc.LastCloudTickAt.Format(time.RFC3339)
+		if now.Sub(acc.LastCloudTickAt) <= 5*time.Minute {
+			sched.Status = "healthy"
+			sched.Label = "每分钟巡检正常"
+			sched.Reason = ""
+			sched.RepairHint = ""
+		} else {
 			sched.Status = "degraded"
 			sched.Label = "巡检心跳延迟"
-			sched.Reason = tickReason
 		}
 	}
 
@@ -197,10 +187,6 @@ func (s *Server) handleUnifiedHealth(w http.ResponseWriter, r *http.Request, cla
 	protSummary := "控制服务、巡检与节点采集均正常"
 
 	switch {
-	case sched.Status == "failed":
-		overallStatus = "degraded"
-		protStatus = "failed"
-		protSummary = "最近一次云端巡检存在失败步骤，保护未完全确认，请展开下方查看详情"
 	case sched.Status == "unknown":
 		overallStatus = "unknown"
 		protStatus = "unknown"

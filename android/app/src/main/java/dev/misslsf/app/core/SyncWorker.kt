@@ -167,9 +167,10 @@ class SyncWorker(
             override fun saveCachedDashboard(connectionId: String, dash: DashboardResponseDto) = store.saveCachedDashboard(connectionId, dash)
         }
         val tzId = TimeZone.getDefault().id
-        var anyFailed = false
         for (acc in accounts) {
-            val out = syncSingleAccountAlerts(
+            // A failed account waits for the next 15-minute run. Result.retry() would apply
+            // exponential backoff to every account.
+            syncSingleAccountAlerts(
                 acc = acc,
                 client = clientAdapter,
                 storage = storageAdapter,
@@ -177,11 +178,8 @@ class SyncWorker(
             ) { id, title, msg ->
                 postLocalNotification(applicationContext, id, title, msg)
             }
-            if (!out.succeeded) {
-                anyFailed = true
-            }
         }
-        return if (anyFailed) Result.retry() else Result.success()
+        return Result.success()
     }
 
     companion object {

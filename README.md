@@ -1,6 +1,6 @@
-# misslsf — 个人自建 VPN 服务器流量额度与成员管理系统 (V1.3.3)
+# misslsf — 个人自建 VPN 服务器流量额度与成员管理系统 (V1.3.4)
 
-> 作者：**misslsf** · 版本：**1.3.3** · 本版由 **Claude**（Anthropic 的 AI 助手）修改，详见 [1.3.3 改动记录](docs/V1.3.3_CHANGELOG.md)
+> 作者：**misslsf** · 版本：**1.3.4** · 本版由 **Gemini** 施工，**GPT** 与 **Claude** 审查，Claude 精简定稿，详见 [1.3.4 精简版说明](docs/V1.3.4_LITE.md)
 
 ## V1.3 浏览器领取
 
