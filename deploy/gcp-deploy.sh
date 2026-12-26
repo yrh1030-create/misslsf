@@ -306,7 +306,7 @@ deploy_cloudrun_initial() {
     --max-instances=3 \
     --memory=256Mi \
     --cpu=1 \
-    --set-env-vars="MISSLSF_GCP_PROJECT=${PROJECT_ID},MISSLSF_PROVIDER=gcp,MISSLSF_STORE=firestore,MISSLSF_SCHEDULER_SA_EMAIL=$(scheduler_sa_email)${SMTP_ENV_ARGS:-}" \
+    --set-env-vars="MISSLSF_GCP_PROJECT=${PROJECT_ID},MISSLSF_PROVIDER=gcp,MISSLSF_STORE=firestore,MISSLSF_USAGE_HOURLY=1,MISSLSF_SCHEDULER_SA_EMAIL=$(scheduler_sa_email)${SMTP_ENV_ARGS:-}" \
     --set-secrets="MISSLSF_JWT_SIGNING_KEY=${JWT_SECRET_NAME}:latest${SMTP_SECRET_ARGS:-}" \
     --quiet
 

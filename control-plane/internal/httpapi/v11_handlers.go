@@ -297,7 +297,7 @@ func (s *Server) handleTrafficReconcile(w http.ResponseWriter, r *http.Request, 
 			monLast = nd.LastSampleAt
 		}
 
-		tSamples, listErr := s.repo.ListMetricSamples(r.Context(), claims.OwnerID, nd.NodeKey, todayStartUtc, now)
+		tSamples, listErr := s.sampling.ListMetricSamplesCached(r.Context(), claims.OwnerID, nd.NodeKey, todayStartUtc, now)
 		if listErr != nil {
 			writeError(w, 503, "METRICS_UNAVAILABLE", "retry")
 			return

@@ -224,9 +224,19 @@ func (h *testHarness) doAgentJSON(method, path, agentID string, priv ed25519.Pri
 
 func (h *testHarness) tick() {
 	h.t.Helper()
-	code := h.doJSON(http.MethodPost, "/internal/v1/cron/tick", "valid-scheduler-oidc", nil, nil)
-	if code != http.StatusOK {
-		h.t.Fatalf("cron tick failed: HTTP %d", code)
+	var body map[string]any
+	code := h.doJSON(http.MethodPost, "/internal/v1/cron/tick", "valid-scheduler-oidc", nil, &body)
+	if code != http.StatusOK || body["status"] != "ok" {
+		h.t.Fatalf("cron tick failed: HTTP %d body=%v", code, body)
+	}
+}
+
+func (h *testHarness) tickExpectDegraded() {
+	h.t.Helper()
+	var body map[string]any
+	code := h.doJSON(http.MethodPost, "/internal/v1/cron/tick", "valid-scheduler-oidc", nil, &body)
+	if code != http.StatusInternalServerError || body["status"] != "degraded" {
+		h.t.Fatalf("expected degraded HTTP 500 on tick failure, got HTTP %d body=%v", code, body)
 	}
 }
 
@@ -518,13 +528,13 @@ func TestA10_to_A14_PowerReliabilityAndSecurity(t *testing.T) {
 		Enabled: true, AcceptHistoryGap: true, ConfirmedRiskAction: true,
 	}, nil)
 	h.addTraffic("proj-sec", "asia-northeast1-a", "601", "egress", "l1", h.now.Add(-5*time.Minute), h.now.Add(-4*time.Minute), 12_000_000_000)
-	h.tick()
+	h.tickExpectDegraded()
 
 	// Clear transient error and advance to the next scheduled tick -> retry succeeds on Tokyo while US remains failed_permission
 	h.prov.SetStopError("proj-sec", "asia-northeast1-a", "tokyo", nil)
 	h.now = h.now.Add(35 * time.Second)
 	h.now = h.now.Add(time.Minute) // next scheduled window
-	h.tick()
+	h.tickExpectDegraded()
 
 	tokyoLive, _ := h.prov.GetInstance(context.Background(), "proj-sec", "asia-northeast1-a", "tokyo")
 	usLive, _ := h.prov.GetInstance(context.Background(), "proj-sec", "us-west1-a", "oregon")
@@ -537,9 +547,10 @@ func TestA10_to_A14_PowerReliabilityAndSecurity(t *testing.T) {
 		t.Fatalf("A14 failed: expected 409 on locked start, got %d", code)
 	}
 	// External console reboot while locked -> tick detects RUNNING & stops again!
+	// (US node in this policy still lacks compute.instances.stop, so cron tick accurately reports degraded HTTP 500.)
 	h.prov.SetInstanceState("proj-sec", "asia-northeast1-a", "tokyo", "RUNNING")
 	h.now = h.now.Add(time.Minute) // next scheduled window
-	h.tick()
+	h.tickExpectDegraded()
 	tokyoLive, _ = h.prov.GetInstance(context.Background(), "proj-sec", "asia-northeast1-a", "tokyo")
 	if tokyoLive.State != "TERMINATED" {
 		t.Fatalf("A14 failed: external restart during lock must be re-stopped")

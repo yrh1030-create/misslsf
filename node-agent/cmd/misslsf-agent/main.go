@@ -26,7 +26,7 @@ import (
 	apiv1 "github.com/misslsf/misslsf/pkg/api/v1"
 )
 
-const agentVersion = "1.3.1"
+const agentVersion = "1.3.2"
 
 type agentConfig struct {
 	Endpoint      string `json:"endpoint"`
@@ -187,36 +187,8 @@ func main() {
 	done := make(chan struct{})
 	go func() { defer close(done); up.run(ctx) }()
 	defer func() { stop(); <-done }()
-	doSync := func() {
-		syncResp, changed, err := cli.PollSync(ctx, up.stats()...)
-		if err != nil {
-			log.Printf("[WARN] sync poll error: %v", err)
-			return
-		}
-		if !changed {
-			return
-		}
-		applyRes, applyErr := rec.ApplySync(syncResp)
-		ack := apiv1.AgentAckRequest{
-			ConfigRevision:  syncResp.ConfigRevision,
-			AppliedAtUtc:    time.Now().UTC().Format(time.RFC3339),
-			Mode:            syncResp.Mode,
-			VerifiedPresent: applyRes.VerifiedPresent,
-			VerifiedAbsent:  applyRes.VerifiedAbsent,
-			Status:          "applied",
-		}
-		if applyErr != nil {
-			ack.Status = "failed"
-			ack.ErrorMessage = applyErr.Error()
-			cli.ResetETag()
-			log.Printf("[ERROR] apply revision %d failed: %v", syncResp.ConfigRevision, applyErr)
-		}
-		// Immediately flush any final-before-revoke deltas captured during ApplySync!
-		up.trigger()
-		if err := cli.SendAck(ctx, ack); err != nil {
-			log.Printf("[WARN] ack failed: %v", err)
-		}
-	}
+	syncer := newSyncRunner(cli, rec, up.trigger, up.stats)
+	doSync := func() { syncer.step(ctx) }
 
 	doSample := func() {
 		dump, err := helper.Dump(cfg.InterfaceName)

@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 REGION = os.getenv("MISSLSF_REGION", "us-west1")
 SERVICE = os.getenv("MISSLSF_SERVICE_NAME", "misslsf-control")
 JOB = os.getenv("MISSLSF_SCHEDULER_JOB", "misslsf-minute-tick")
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 
 def run(*cmd):
@@ -32,7 +32,7 @@ def main():
     args = parser.parse_args()
     project = run("gcloud", "config", "get-value", "project")
     require(project and project != "(unset)", "请先选择项目")
-    statefile = pathlib.Path.home() / f".{project}-{REGION}-{SERVICE}-131.json"
+    statefile = pathlib.Path.home() / f".{project}-{REGION}-{SERVICE}-132.json"
 
     def gc(*cmd):
         return run("gcloud", *cmd, "--project", project)
@@ -109,9 +109,9 @@ def main():
     require(single(before), "存在分流或未就绪版本，停止自动更新")
     require(before["status"] == "ok", "原服务异常")
     if args.stage == "compat":
-        require(args.backups_verified and before["api"] == "1.3.0",
-                "请先核实 v1.3.0 和两台节点的可恢复备份")
-        require(not state.get("hourlyStarted"), "已有新写入记录，禁止覆盖回退点")
+        require(args.backups_verified and before["api"] in ("1.3.0", "1.3.1"),
+                "请先核实 v1.3.0/v1.3.1 和两台节点的可恢复备份")
+        require(not state.get("hourlyStarted") or before["api"] == "1.3.1", "已有新写入记录，禁止覆盖回退点")
         require(any(t.get("latestRevision") and t.get("percent")==100 for t in before["traffic"]),
                 "原服务固定到指定修订，需人工核对分流")
         state = dict(original=before, indexes=indexes)

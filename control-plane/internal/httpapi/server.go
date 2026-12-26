@@ -567,7 +567,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, claims 
 		uniqueEg += eg
 		uniqueIg += ig
 
-		todaySamples, listErr := s.repo.ListMetricSamples(r.Context(), claims.OwnerID, nd.NodeKey, todayStartUtc, now)
+		todaySamples, listErr := s.sampling.ListMetricSamplesCached(r.Context(), claims.OwnerID, nd.NodeKey, todayStartUtc, now)
 		if listErr != nil {
 			writeError(w, 503, "METRICS_UNAVAILABLE", "retry")
 			return
@@ -1365,6 +1365,7 @@ func (s *Server) handleCronTick(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.nowFunc()
 	processed := 0
+	var tickErrors []string
 	minute := now.UTC().Truncate(time.Minute)
 	if at, err := time.Parse(time.RFC3339, r.Header.Get("X-CloudScheduler-ScheduleTime")); err == nil && !at.After(now.Add(time.Minute)) {
 		minute = at.UTC().Truncate(time.Minute)
@@ -1387,6 +1388,7 @@ func (s *Server) handleCronTick(w http.ResponseWriter, r *http.Request) {
 		})
 		if err != nil {
 			log.Printf("tick claim failed: %v", err)
+			tickErrors = append(tickErrors, fmt.Sprintf("claim(%s): %v", acc.OwnerID, err))
 			continue
 		}
 		if !claimed {
@@ -1399,15 +1401,29 @@ func (s *Server) handleCronTick(w http.ResponseWriter, r *http.Request) {
 			{"sampling", s.sampling.PollAccount}, {"policies", s.policies.EvaluateAccount}, {"quotas", s.members.DrainQuotas}, {"registration cleanup", s.members.CleanupRegistrations}} {
 			if err := op.fn(r.Context(), acc.OwnerID); err != nil {
 				log.Printf("tick %s failed: %v", op.name, err)
+				tickErrors = append(tickErrors, fmt.Sprintf("%s: %v", op.name, err))
 			}
 		}
 		processed++
 	}
 	// Daily retention cleanup once per day at 03:00 UTC
 	if processed > 0 && now.Hour() == 3 && now.Minute() == 0 {
-		if _, err := s.repo.PruneMetricSamplesBefore(r.Context(), now.AddDate(0, 0, -engine.RetentionDays)); err != nil {
+		cutoff := now.AddDate(0, 0, -engine.RetentionDays)
+		s.sampling.PruneClosedHoursBefore(cutoff)
+		if _, err := s.repo.PruneMetricSamplesBefore(r.Context(), cutoff); err != nil {
 			log.Printf("metric cleanup failed: %v", err)
+			tickErrors = append(tickErrors, fmt.Sprintf("metric cleanup: %v", err))
 		}
+	}
+	if len(tickErrors) > 0 {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"status":    "degraded",
+			"processed": processed,
+			"failed":    len(tickErrors),
+			"errors":    tickErrors,
+			"tickAtUtc": now.Format(time.RFC3339),
+		})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":    "ok",

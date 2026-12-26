@@ -15,7 +15,7 @@ UNIT = "misslsf-agent.service"
 DATA = Path("/var/lib/misslsf-agent")
 LIVE = Path("/usr/local/bin/misslsf-agent")
 HERE = Path(__file__).resolve().parent
-SAVED = Path("/var/backups/misslsf-v1.3.1")
+SAVED = Path("/var/backups/misslsf-v1.3.2")
 BINARY = HERE / "misslsf-agent"
 
 
@@ -104,7 +104,7 @@ def main():
     require(sha(BINARY) == (HERE / "agent.sha256").read_text().split()[0], "新版 SHA256 不匹配")
     try:
         replace(BINARY)
-        require(run(str(LIVE), "--version") == "1.3.1", "新版本号不符")
+        require(run(str(LIVE), "--version") == "1.3.2", "新版本号不符")
     except (Exception, SystemExit):
         replace(old)
         raise
